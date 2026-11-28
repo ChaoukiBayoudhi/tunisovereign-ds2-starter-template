@@ -161,7 +161,7 @@ class AnomalyAndForecastEventSerializer(serializers.ModelSerializer):
 class OnChainZKReceiptSerializer(serializers.ModelSerializer):
     class Meta:
         model = OnChainZKReceipt
-        fields = "__all__"
+        exclude = ["salt_hex"]  # le sel reste en base, jamais expose
 
 
 class AgentLoopExecutionSerializer(serializers.ModelSerializer):

@@ -5,6 +5,7 @@ from rest_framework_simplejwt.views import TokenRefreshView
 from tunisovereign_core.realtime import alerts_sse
 from tunisovereign_core import api_rest as api
 from tunisovereign_core import api_weather  # Membre D
+from tunisovereign_core import api_chain  # Membre D
 from django.views.decorators.csrf import csrf_exempt
 from tunisovereign_core.schema_graphql import schema, JWTAsyncGraphQLView
 
@@ -27,5 +28,7 @@ urlpatterns = [
     path("graphql/", csrf_exempt(JWTAsyncGraphQLView.as_view(schema=schema))),
     path("api/v1/scan/", api.scan_barcode),
     path("api/v1/external-weather/", api_weather.external_weather),  # Membre D
+    path("api/v1/custody-transfers/<int:pk>/anchor/", api_chain.anchor_transfer),  # Membre D
+    path("api/v1/zk-receipts/<int:pk>/verify/", api_chain.verify_zk_receipt),  # Membre D
     path("api/v1/", include(router.urls)),
 ]
