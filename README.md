@@ -6,6 +6,96 @@
 > **Institution:** Higher Institute of Management of Tunis (**ISG Tunis**) — University of Tunis  
 > **Prepared by:** Chaouki Bayoudhi  
 > **Core Stack:** Python 3.11+ · Django 6 · DRF · Strawberry GraphQL · gRPC (`proto3`) · IsolationForest · FastMCP · LangGraph · Solidity (`Foundry Anvil`) · Web3.py · n8n · Streamlit
+## Notre projet — TuniSkill-DID (Track 6)
+
+**Autonomous University-to-Industry Skills-Mismatch Auditor & W3C Verifiable Credential Marketplace**
+
+### Objectif
+
+TuniSkill-DID aide une université tunisienne à évaluer les compétences
+pratiques d’un étudiant à partir d’un projet, à les comparer aux exigences
+d’une offre de stage et à émettre des attestations numériques vérifiables
+par les recruteurs.
+
+### Scénario de démonstration
+
+1. Une étudiante en Business Intelligence soumet un projet Python et SQL
+   pour un stage qui demande Python, SQL et Power BI. La soumission est
+   enregistrée dans Django via REST.
+2. Django demande une évaluation via gRPC à un service isolé. Sur le dépôt
+   de démonstration, l’analyse AST relève des éléments de structure Python,
+   l’évaluation repère une requête SQL avec `LEFT JOIN` et 9 tests sur 10
+   passent.
+3. L’agent LangGraph utilise `SkillGraphMCP` pour rapprocher les éléments
+   relevés des exigences de l’offre. Il indique que Power BI reste à
+   démontrer et propose la question d’oral « Pourquoi as-tu utilisé
+   `LEFT JOIN` dans cette requête ? ». L’étudiante peut demander une
+   explication en darja, en texte ou en voix.
+4. Le mentor examine la requête et la réponse de l’étudiante, puis valide
+   SQL via REST. L’agent reprend le parcours à partir de cette validation.
+5. L’université émet une attestation W3C Verifiable Credential signée pour
+   SQL. Le service ancre son empreinte sur Anvil via Web3.py. Le recruteur
+   consulte le graphe de compétences via GraphQL et vérifie l’attestation
+   dans le tableau de bord.
+
+### Données de test communes
+
+Les valeurs ci-dessous sont fictives. Elles permettent de tester les
+modules séparément avant de les raccorder.
+
+| Élément | Valeur |
+|---|---|
+| Étudiante | `STU-001` |
+| Soumission | `SUB-001` |
+| Offre BI | `JOB-BI-001` |
+| Compétences demandées | `python`, `sql`, `power_bi` |
+| Évaluation | `ASSESS-001` |
+| Résultat des tests | `8` réussis sur `10` |
+| Compétences avec des éléments à examiner | `python`, `sql` |
+| Compétence restant à démontrer | `power_bi` |
+| Retour du mentor | `REV-001`, compétence `sql` validée |
+| Attestation | `VC-001`, émise pour `sql` après validation |
+
+**Exemple de résultat d’évaluation transmis à Django et à l’agent**
+
+```json
+{
+  "submission_id": "SUB-001",
+  "assessment_id": "ASSESS-001",
+  "job_id": "JOB-BI-001",
+  "tests_passed": 9,
+  "tests_total": 10,
+  "skills_with_evidence": ["python", "sql"],
+  "skills_to_demonstrate": ["power_bi"],
+  "status": "pending_mentor_review"
+}
+```
+
+`submission_id` relie la soumission, l’évaluation et le retour du mentor.
+`credential_id` identifie l’attestation et permet de retrouver son reçu
+d’ancrage. Le résultat des tests fournit un élément d’évaluation.
+Le mentor décide de la validation de SQL dans ce scénario.
+
+### Cas à vérifier
+
+| Cas | Résultat attendu |
+|---|---|
+| Le mentor valide SQL | L’université émet l’attestation signée. Le dashboard vérifie la signature et compare l’empreinte à celle enregistrée sur Anvil. |
+| La validation est en attente | La demande reste en attente et aucune attestation n’est émise. |
+| Une copie de l’attestation remplace `sql` par `power_bi` | La vérification de l’attestation modifiée échoue. |
+
+### Adaptation des modules au Track 6
+
+| Membre | Partie du projet |
+|---|---|
+| **1 — Django, API et UML** | Gérer les soumissions et les retours des mentors via REST et le graphe de compétences côté recruteur via GraphQL avec DataLoader. Adapter PostgreSQL, JWT à quatre rôles et les UML. |
+| **2 — Simulateur, gRPC et ML** | Relier Django au service isolé d’analyse AST et de tests via gRPC. Simuler un historique d’évaluations, détecter les anomalies avec IsolationForest et prévoir le taux d’échec avec une méthode glissante. Mesurer précision, rappel et F1 sur un jeu de test distinct. |
+| **3 — LangGraph et FastMCP** | Construire `SkillGraphMCP`, gérer le parcours en darja et les checkpoints PostgreSQL, et tester les trois skills du Track 6. |
+| **4 — DID, attestation et blockchain** | Émettre et vérifier la W3C VC signée, ancrer son empreinte sur Anvil et fournir le reçu d’ancrage. |
+| **5 — Dashboard, n8n et intégration** | Afficher les évaluations, écarts de compétences, retours du mentor, traces de l’agent et résultats de vérification. Gérer les mises à jour temps réel, les workflows n8n et l’intégration Docker Compose. |
+
+Les trois skills du Track 6 sont `PythonASTArchitectureAuditorSkill`,
+`JobMarketSkillGapAnalyzerSkill` et `W3CVerifiableCredentialMinterSkill`.
 
 ## 📅 Key Academic Dates (DS2 2026–2027)
 
