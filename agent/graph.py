@@ -1,0 +1,128 @@
+"""PharmaSovereign LangGraph agent (LLM planner + deterministic policy gate)."""
+import logging
+import uuid
+from typing import Literal
+
+from langgraph.checkpoint.memory import MemorySaver
+from langgraph.graph import END, START, StateGraph
+
+from agent.llm import react_plan
+from agent.state import AgentState
+
+logger = logging.getLogger(__name__)
+MAX_REPLANS = 3
+
+
+def intake(state: AgentState) -> dict:
+    """Read the trigger (anomaly event or text command) and set the intent."""
+    logger.info("Intake: %s", state.get("trigger_source"))
+    anomaly = state.get("anomaly", {})
+    return {
+        "intent": {"action": "REBALANCE", "gtin": anomaly.get("gtin", "06191234567890"),
+                   "from_gov": anomaly.get("governorate", "Tunis"),
+                   "qty": anomaly.get("qty", 3000)},
+        "step_count": 0,
+        "errors": [],
+    }
+
+
+def mcp_context(state: AgentState) -> dict:
+    """Ask the national stock (direct call to the MCP tool function)."""
+    from mcp_server.tunisovereign_mcp import query_national_stock
+    return {"stock_info": query_national_stock(state["intent"]["gtin"])}
+
+
+def ml_verify(state: AgentState) -> dict:
+    """Confirm the anomaly (MOCK: will call B's ColdChain skill later)."""
+    return {"anomaly": {**state.get("anomaly", {}), "verified": True}}
+
+
+def planner(state: AgentState) -> dict:
+    """The LLM proposes a transfer plan (ReAct over the MCP tools)."""
+    intent = state["intent"]
+    proposal = react_plan(intent["gtin"], intent["from_gov"], intent["qty"])
+    return {"plan": proposal}
+
+
+def policy_gate(state: AgentState) -> dict:
+    """Deterministic check of the LLM proposal against the policy."""
+    from mcp_server.tunisovereign_mcp import plan_emergency_rebalancing
+    intent, proposal = state["intent"], state["plan"]
+    check = plan_emergency_rebalancing(intent["gtin"], intent["from_gov"], proposal["qty"])
+    approved = int(check.get("approved", 0))
+    ok = bool(check.get("ok")) and approved == proposal["qty"] == intent["qty"]
+    return {"plan": {**proposal, "approved": approved}, "policy_ok": ok}
+
+
+def replan(state: AgentState) -> dict:
+    """Policy refused: reduce the quantity to the approved surplus and retry."""
+    approved = state["plan"].get("approved", 0)
+    intent = {**state["intent"], "qty": max(0, int(approved))}
+    return {"intent": intent, "step_count": state.get("step_count", 0) + 1}
+
+
+def alert_auditor(state: AgentState) -> dict:
+    """Too many failed replans: escalate to a human auditor."""
+    return {"errors": state.get("errors", []) + ["Escalated to auditor after max replans"]}
+
+
+def zk_prover(state: AgentState) -> dict:
+    """Create the commitment (MOCK: will call D's ZK skill later)."""
+    return {"commitment": "0x" + uuid.uuid4().hex.ljust(64, "0")}
+
+
+def web3_execute(state: AgentState) -> dict:
+    """Anchor on-chain (MOCK: will call D's anchor_commitment later)."""
+    return {"tx_hash": "0x" + uuid.uuid4().hex.ljust(64, "0")}
+
+
+def route_after_policy(state: AgentState) -> Literal["zk_prover", "replan", "alert_auditor"]:
+    """Conditional edge: where to go after the Policy_Gate."""
+    if state.get("policy_ok"):
+        return "zk_prover"
+    if state.get("step_count", 0) >= MAX_REPLANS:
+        return "alert_auditor"
+    return "replan"
+
+
+def build_graph(checkpointer=None):
+    builder = StateGraph(AgentState)
+    for name, fn in [("intake", intake), ("mcp_context", mcp_context),
+                     ("ml_verify", ml_verify), ("planner", planner),
+                     ("policy_gate", policy_gate), ("replan", replan),
+                     ("alert_auditor", alert_auditor), ("zk_prover", zk_prover),
+                     ("web3_execute", web3_execute)]:
+        builder.add_node(name, fn)
+
+    builder.add_edge(START, "intake")
+    builder.add_edge("intake", "mcp_context")
+    builder.add_edge("mcp_context", "ml_verify")
+    builder.add_edge("ml_verify", "planner")
+    builder.add_edge("planner", "policy_gate")
+    builder.add_conditional_edges("policy_gate", route_after_policy)
+    builder.add_edge("replan", "planner")              # the cycle
+    builder.add_edge("zk_prover", "web3_execute")
+    builder.add_edge("web3_execute", END)
+    builder.add_edge("alert_auditor", END)
+    return builder.compile(checkpointer=checkpointer or MemorySaver())
+
+
+def run_agent(trigger_source: str, payload: dict) -> str:
+    """Entry point used by the other members. Returns the thread_id."""
+    thread_id = payload.get("thread_id") or f"thread-{uuid.uuid4().hex[:8]}"
+    graph = build_graph()
+    graph.invoke({"thread_id": thread_id, "trigger_source": trigger_source,
+                  "anomaly": payload},
+                 config={"configurable": {"thread_id": thread_id}})
+    return thread_id
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    graph = build_graph()
+    cfg = {"configurable": {"thread_id": "demo-1"}}
+    result = graph.invoke({"thread_id": "demo-1", "trigger_source": "ANOMALY",
+                           "anomaly": {"qty": 9000}}, config=cfg)
+    print("policy_ok:", result["policy_ok"], "| replans:", result["step_count"])
+    print("plan:", result.get("plan"))
+    print("tx_hash:", result.get("tx_hash"))
