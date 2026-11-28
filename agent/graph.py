@@ -1,4 +1,4 @@
-"""PharmaSovereign LangGraph agent (skeleton with mocked skills)."""
+"""PharmaSovereign LangGraph agent (LLM planner + deterministic policy gate)."""
 import logging
 import uuid
 from typing import Literal
@@ -6,6 +6,7 @@ from typing import Literal
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 
+from agent.llm import react_plan
 from agent.state import AgentState
 
 logger = logging.getLogger(__name__)
@@ -26,7 +27,7 @@ def intake(state: AgentState) -> dict:
 
 
 def mcp_context(state: AgentState) -> dict:
-    """Ask the national stock (MOCK: will call the MCP tool later)."""
+    """Ask the national stock (direct call to the MCP tool function)."""
     from mcp_server.tunisovereign_mcp import query_national_stock
     return {"stock_info": query_national_stock(state["intent"]["gtin"])}
 
@@ -36,13 +37,21 @@ def ml_verify(state: AgentState) -> dict:
     return {"anomaly": {**state.get("anomaly", {}), "verified": True}}
 
 
-def policy_gate(state: AgentState) -> dict:
-    """Plan the transfer and check it respects the policy."""
-    from mcp_server.tunisovereign_mcp import plan_emergency_rebalancing
+def planner(state: AgentState) -> dict:
+    """The LLM proposes a transfer plan (ReAct over the MCP tools)."""
     intent = state["intent"]
-    plan = plan_emergency_rebalancing(intent["gtin"], intent["from_gov"], intent["qty"])
-    ok = bool(plan.get("ok")) and plan.get("approved") == intent["qty"]
-    return {"plan": plan, "policy_ok": ok}
+    proposal = react_plan(intent["gtin"], intent["from_gov"], intent["qty"])
+    return {"plan": proposal}
+
+
+def policy_gate(state: AgentState) -> dict:
+    """Deterministic check of the LLM proposal against the policy."""
+    from mcp_server.tunisovereign_mcp import plan_emergency_rebalancing
+    intent, proposal = state["intent"], state["plan"]
+    check = plan_emergency_rebalancing(intent["gtin"], intent["from_gov"], proposal["qty"])
+    approved = int(check.get("approved", 0))
+    ok = bool(check.get("ok")) and approved == proposal["qty"] == intent["qty"]
+    return {"plan": {**proposal, "approved": approved}, "policy_ok": ok}
 
 
 def replan(state: AgentState) -> dict:
@@ -79,17 +88,19 @@ def route_after_policy(state: AgentState) -> Literal["zk_prover", "replan", "ale
 def build_graph(checkpointer=None):
     builder = StateGraph(AgentState)
     for name, fn in [("intake", intake), ("mcp_context", mcp_context),
-                     ("ml_verify", ml_verify), ("policy_gate", policy_gate),
-                     ("replan", replan), ("alert_auditor", alert_auditor),
-                     ("zk_prover", zk_prover), ("web3_execute", web3_execute)]:
+                     ("ml_verify", ml_verify), ("planner", planner),
+                     ("policy_gate", policy_gate), ("replan", replan),
+                     ("alert_auditor", alert_auditor), ("zk_prover", zk_prover),
+                     ("web3_execute", web3_execute)]:
         builder.add_node(name, fn)
 
     builder.add_edge(START, "intake")
     builder.add_edge("intake", "mcp_context")
     builder.add_edge("mcp_context", "ml_verify")
-    builder.add_edge("ml_verify", "policy_gate")
+    builder.add_edge("ml_verify", "planner")
+    builder.add_edge("planner", "policy_gate")
     builder.add_conditional_edges("policy_gate", route_after_policy)
-    builder.add_edge("replan", "policy_gate")          # the cycle
+    builder.add_edge("replan", "planner")              # the cycle
     builder.add_edge("zk_prover", "web3_execute")
     builder.add_edge("web3_execute", END)
     builder.add_edge("alert_auditor", END)
