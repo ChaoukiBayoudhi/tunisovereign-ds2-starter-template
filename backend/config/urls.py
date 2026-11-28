@@ -23,5 +23,6 @@ urlpatterns = [
     path("api/auth/refresh/", TokenRefreshView.as_view()),
     path("api/v1/darja-intent/", api.darja_intent_webhook),
     path("graphql/", csrf_exempt(JWTAsyncGraphQLView.as_view(schema=schema))),
+    path("api/v1/scan/", api.scan_barcode),
     path("api/v1/", include(router.urls)),
 ]
