@@ -20,5 +20,6 @@ urlpatterns = [
     path("api/auth/login/", api.SovereignTokenObtainPairView.as_view()),
     path("api/auth/refresh/", TokenRefreshView.as_view()),
     path("api/v1/darja-intent/", api.darja_intent_webhook),
+    path("api/v1/scan/", api.scan_barcode),
     path("api/v1/", include(router.urls)),
 ]
