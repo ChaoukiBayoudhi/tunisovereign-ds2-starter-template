@@ -138,3 +138,22 @@ class OnChainZKReceipt(models.Model):
     network_name = models.CharField(max_length=32, default="Foundry-Anvil-Local")
     is_verified_on_chain = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
+
+
+class ExternalWeatherContext(models.Model):
+    """Meteo exterieure recue de n8n (Open-Meteo) : risque pour la chaine du froid (membre D)."""
+
+    class Risk(models.TextChoices):
+        LOW = "LOW", "Faible"
+        MEDIUM = "MEDIUM", "Moyen"
+        HIGH = "HIGH", "Eleve"
+
+    governorate = models.CharField(max_length=64, db_index=True)
+    date = models.DateField()
+    temp_max_c = models.FloatField()
+    excursion_risk = models.CharField(max_length=8, choices=Risk.choices)
+    source = models.CharField(max_length=32, default="open-meteo")
+    received_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["governorate", "date"], name="uniq_weather_gov_date")]

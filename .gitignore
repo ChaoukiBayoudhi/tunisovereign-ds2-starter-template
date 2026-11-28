@@ -29,3 +29,4 @@ broadcast/
 .idea/
 *.swp
 lib/
+.pytest_cache/

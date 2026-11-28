@@ -74,7 +74,7 @@ services:
     <<: *python-app
     profiles: ["app"]
     command: >
-      sh -c "python backend/manage.py migrate --noinput &&
+      sh -c "cd backend && python manage.py migrate --noinput &&
              daphne -b 0.0.0.0 -p 8000 config.asgi:application"
     working_dir: /app
     ports:
