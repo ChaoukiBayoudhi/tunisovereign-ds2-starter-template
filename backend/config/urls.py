@@ -1,0 +1,24 @@
+from django.contrib import admin
+from django.urls import path, include
+from rest_framework.routers import DefaultRouter
+from rest_framework_simplejwt.views import TokenRefreshView
+
+from tunisovereign_core import api_rest as api
+
+router = DefaultRouter()
+router.register("facilities", api.MedicalFacilityViewSet)
+router.register("nodes", api.PharmacyNodeViewSet)
+router.register("batches", api.MedicineBatchViewSet)
+router.register("custody-transfers", api.CustodyTransferViewSet)
+router.register("telemetry", api.TelemetryReadingViewSet)
+router.register("anomalies", api.AnomalyAndForecastEventViewSet)
+router.register("zk-receipts", api.OnChainZKReceiptViewSet)
+
+urlpatterns = [
+    path("admin/", admin.site.urls),
+    path("api/auth/register/", api.RegisterView.as_view()),
+    path("api/auth/login/", api.SovereignTokenObtainPairView.as_view()),
+    path("api/auth/refresh/", TokenRefreshView.as_view()),
+    path("api/v1/darja-intent/", api.darja_intent_webhook),
+    path("api/v1/", include(router.urls)),
+]
