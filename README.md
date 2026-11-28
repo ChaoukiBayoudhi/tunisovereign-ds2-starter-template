@@ -15,7 +15,7 @@ Plateforme distribuée Django 6 pour la chaîne d'approvisionnement des médicam
                                                    |  REST (DRF + JWT, 4 rôles)
  n8n (frontière)                                   |  GraphQL (Strawberry + DataLoader)
    entrant : météo Open-Meteo  ---secret partagé-->|  Temps réel (Channels : WebSocket + SSE, Redis)
-   sortant : alertes  <--webhook signé HMAC--------|  ML : IsolationForest + Z-score
+   sortant : alertes  ===webhook signé HMAC========|  ML : IsolationForest + Z-score
                                                    v  anomalie CRITICAL
                                      Agent LangGraph + FastMCP + Skills
                                                    v
@@ -43,7 +43,7 @@ UML : `docs/uml_class.png` (classes) et `docs/uml_sequence.png` (séquence).
 ## 2. Prérequis
 
 - **Docker Desktop** (Windows / Mac) ou Docker Engine + Compose v2 (Linux).
-- Hors Docker : **Python 3.12 ou plus** (Django 6 ne s'installe pas en 3.11).
+- Hors Docker : **Python 3.12 ou plus récent** (Django 6 ne s'installe pas en 3.11).
 
 ---
 
@@ -90,7 +90,7 @@ Mot de passe commun : **`Demo1234!`**
 |---|---|
 | `pharmacist_tunis`, `pharmacist_sfax` | PHARMACIST |
 | `auditor_pct` | REGIONAL_AUDITOR |
-| `admin_national` | NATIONAL_ADMIN (accès `/admin/`) |
+| `admin_national` | NATIONAL_ADMIN (accès à l'admin Django) |
 | `agent_service` | AGENT_SERVICE |
 
 ```bash
@@ -120,8 +120,8 @@ intégrité, mais la vérification exige de révéler données + sel au vérific
 | Action | Commande / route |
 |---|---|
 | Démo du client (ancrage, relecture, 2 refus) | `python chain/client.py` |
-| Ancrer un transfert (auditeur) | `POST /api/v1/custody-transfers/<id>/anchor/` |
-| Vérifier un reçu (auditeur) | `GET /api/v1/zk-receipts/<id>/verify/` |
+| Ancrer un transfert (auditeur) | `POST /api/v1/custody-transfers/{id}/anchor/` |
+| Vérifier un reçu (auditeur) | `GET /api/v1/zk-receipts/{id}/verify/` |
 
 La vérification relit le contrat, compare quantités et gouvernorat, puis recalcule le commitment avec le sel.
 
@@ -133,7 +133,7 @@ n8n ne contient aucune logique métier : il relie le système à l'extérieur.
 
 | Workflow | Sens | Rôle |
 |---|---|---|
-| `pharma_meteo_entrant.json` | entrant | Chaque jour à 6h : Open-Meteo (4 gouvernorats) → risque chaîne du froid → `POST /api/v1/external-weather/` (en-tête `X-Webhook-Secret`) |
+| `pharma_meteo_entrant.json` | entrant | Chaque jour à 6h : Open-Meteo (4 gouvernorats), calcul du risque chaîne du froid, puis `POST /api/v1/external-weather/` (en-tête `X-Webhook-Secret`) |
 | `pharma_alertes_sortant.json` | sortant | Django envoie `{payload, signature HMAC-SHA256}` quand une anomalie est CRITICAL ; n8n vérifie la signature puis alerte sur Telegram (ou alerte simulée sans bot) |
 
 Telegram (optionnel) : créer un bot avec @BotFather, remplir `TELEGRAM_BOT_TOKEN` et `TELEGRAM_CHAT_ID`
@@ -161,5 +161,24 @@ docker compose exec backend sh -c "cd backend && python -m pytest -q"
 | Problème | Solution |
 |---|---|
 | `failed to connect to the docker API` | Démarrer Docker Desktop et attendre « Engine running ». |
-| `port is already allocated` (5432) | `POSTGRES_PORT=5433` dans `.env`, ou arrêter l'autre projet. |
-| `No matching distribution found for django>=6.0` | Python
+| `port is already allocated` (5432) | Mettre `POSTGRES_PORT=5433` dans `.env`, ou arrêter l'autre projet. |
+| `No matching distribution found for django>=6.0` | Python trop ancien : l'image utilise `python:3.12-slim` ; hors Docker, installer Python 3.12 ou plus récent. |
+| `Blockchain injoignable` / contrat absent | Anvil redémarré (blockchain en mémoire) : relancer l'étape 3 (build + `deploy.py`). |
+| n8n : `Cannot GET /` | n8n démarre encore : attendre « Editor is now accessible » dans `docker compose logs n8n`. |
+| n8n : webhook 404 | Le workflow n'est pas publié : l'ouvrir et cliquer sur **Publish**. |
+| n8n : `Conflicting Webhook Path` | Workflow importé deux fois : supprimer le doublon. |
+| n8n : `Signature HMAC invalide` | `WEBHOOK_SHARED_SECRET` doit être identique pour Django et n8n (même `.env`). |
+| Import FastMCP impossible | La version 2 de `mcp` a renommé FastMCP : `requirements.txt` garde la version 1. |
+| Windows : `l'exécution de scripts est désactivée` | `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`. |
+
+---
+
+## 9. Équipe
+
+| Membre | Rôle | Skill |
+|---|---|---|
+| A | Backend, sécurité, interface (Django, JWT, REST, GraphQL, Channels, dashboard) | `GS1BarcodeAndLotVerifierSkill` |
+| B | Données, gRPC, ML (simulateur, IsolationForest, P/R/F1) | `ColdChainThermalDriftSkill` |
+| C | Agent IA (LangGraph, FastMCP, Groq / Ollama) | `DarjaIntentParserSkill` |
+| D | Blockchain, ZK, n8n, Docker (contrat, Web3.py, commitments, workflows, README) | `ZKBatchCustodyProverSkill` |
+
