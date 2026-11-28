@@ -37,9 +37,10 @@ FIELDS = ["node_code", "governorate", "metric_type", "value", "iso_timestamp",
           "gtin", "lot_number", "signature_hmac", "is_anomaly"]
 
 
-def sign(secret, node_code, governorate, metric_type, value, iso_ts):
-    """HMAC-SHA256 over a fixed string. The gRPC server (J2) must rebuild the same string."""
-    payload = f"{node_code}|{governorate}|{metric_type}|{value:.2f}|{iso_ts}"
+def sign(secret, node_code, governorate, metric_type, value, iso_ts, gtin="", lot_number=""):
+    """HMAC-SHA256 over a fixed string, gtin and lot_number included (A's rule).
+    The gRPC server (J2) must rebuild exactly the same string."""
+    payload = f"{node_code}|{governorate}|{metric_type}|{value:.2f}|{iso_ts}|{gtin}|{lot_number}"
     return hmac.new(secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
@@ -53,7 +54,7 @@ def make_packet(secret, node, metric_type, value, iso, gtin="", lot_number=""):
         "gtin": gtin,
         "lot_number": lot_number,
         "signature_hmac": sign(secret, node["node_code"], node["governorate"],
-                               metric_type, value, iso),
+                               metric_type, value, iso, gtin, lot_number),
         "is_anomaly": 0,
     }
 
@@ -115,3 +116,6 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+
