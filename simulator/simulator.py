@@ -86,8 +86,36 @@ def generate(seed, hours, interval_min, start, secret, scan_every_min=120):
     return packets
 
 
+def send_packets(packets, target):
+    """Stream all packets to the gRPC server (client-streaming StreamTelemetry)."""
+    import sys
+
+    import grpc
+
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                    "grpc_service"))
+    import tunisovereign_pb2 as pb2
+    import tunisovereign_pb2_grpc as pb2_grpc
+
+    def gen():
+        for p in packets:
+            yield pb2.TelemetryPacket(
+                node_code=p["node_code"], governorate=p["governorate"],
+                metric_type=p["metric_type"], value=p["value"],
+                iso_timestamp=p["iso_timestamp"], signature_hmac=p["signature_hmac"],
+                gtin=p["gtin"], lot_number=p["lot_number"])
+
+    with grpc.insecure_channel(target) as channel:
+        stub = pb2_grpc.TelemetryIngestServiceStub(channel)
+        ack = stub.StreamTelemetry(gen())
+    print(f"sent={len(packets)} accepted={ack.accepted_count} "
+          f"anomaly_triggered={ack.anomaly_triggered} agent_thread_id={ack.agent_thread_id!r}")
+
+
 def main():
     parser = argparse.ArgumentParser(description="PharmaSovereign-TN simulator v1")
+    parser.add_argument("--send", action="store_true", help="stream packets to the gRPC server")
+    parser.add_argument("--target", default="localhost:50051", help="gRPC server address")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--hours", type=float, default=24)
     parser.add_argument("--interval-min", type=int, default=5)
@@ -113,9 +141,9 @@ def main():
             writer.writerows(packets)
         print(f"written: {args.out}")
 
+    if args.send:
+        send_packets(packets, args.target)
+
 
 if __name__ == "__main__":
     main()
-
-
-
