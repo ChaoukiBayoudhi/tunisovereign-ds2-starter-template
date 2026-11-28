@@ -164,6 +164,7 @@ docker compose exec backend sh -c "cd backend && python -m pytest -q"
 | `port is already allocated` (5432) | Mettre `POSTGRES_PORT=5433` dans `.env`, ou arrêter l'autre projet. |
 | `No matching distribution found for django>=6.0` | Python trop ancien : l'image utilise `python:3.12-slim` ; hors Docker, installer Python 3.12 ou plus récent. |
 | `Blockchain injoignable` / contrat absent | Anvil redémarré (blockchain en mémoire) : relancer l'étape 3 (build + `deploy.py`). |
+| Django utilise une ancienne adresse de contrat | Apres `deploy.py` : `docker compose --profile app up -d --force-recreate backend` (le conteneur relit `.env`). |
 | n8n : `Cannot GET /` | n8n démarre encore : attendre « Editor is now accessible » dans `docker compose logs n8n`. |
 | n8n : webhook 404 | Le workflow n'est pas publié : l'ouvrir et cliquer sur **Publish**. |
 | n8n : `Conflicting Webhook Path` | Workflow importé deux fois : supprimer le doublon. |
