@@ -132,11 +132,12 @@ class AgentLoopExecution(models.Model):
 class OnChainZKReceipt(models.Model):
     agent_execution = models.OneToOneField(AgentLoopExecution, on_delete=models.CASCADE, related_name="zk_receipt")
     zk_commitment_hash = models.CharField(max_length=66, unique=True)
+    salt_hex = models.CharField(max_length=64, blank=True, default="")  # sel du commitment : hors chaine, jamais expose
     public_inputs_json = models.JSONField(default=dict)
     tx_hash = models.CharField(max_length=66, unique=True)
     block_number = models.PositiveIntegerField()
     network_name = models.CharField(max_length=32, default="Foundry-Anvil-Local")
-    is_verified_on_chain = models.BooleanField(default=True)
+    is_verified_on_chain = models.BooleanField(default=False)  # True apres relecture du contrat
     created_at = models.DateTimeField(auto_now_add=True)
 
 
