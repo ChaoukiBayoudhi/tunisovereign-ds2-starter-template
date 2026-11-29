@@ -1,3 +1,4 @@
+from agent.mcp_client import match_via_mcp
 """Graphe LangGraph Track 6 : audit -> comparaison -> question -> pause mentor -> décision."""
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
@@ -28,13 +29,15 @@ def audit(state: AgentState) -> dict:
 
 
 def compare(state: AgentState) -> dict:
-    have = set(state.get("skills_with_evidence", []))
-    required = state.get("required_skills", [])
-    gap = {
-        "covered": [s for s in required if s in have],
-        "missing": [s for s in required if s not in have],
+    job, gap = match_via_mcp(state["job_id"], state.get("skills_with_evidence", []))
+    return {
+        "required_skills": job["required_skills"],
+        "gap_report": gap,
+        "trace": [
+            f"mcp resource skills://job/{state['job_id']} -> exigences {job['required_skills']}",
+            f"mcp tool match_evidence -> couvertes={gap['covered']} manquantes={gap['missing']}",
+        ],
     }
-    return {"gap_report": gap, "trace": [f"comparaison: couvertes={gap['covered']} manquantes={gap['missing']}"]}
 
 
 def ask_question(state: AgentState) -> dict:
