@@ -20,6 +20,7 @@ class AgentState(TypedDict, total=False):
     required_skills: list
     gap_report: dict
     oral_question: str
+    explanation_darja: str
     review: dict | None
     decision: str          # issue | waiting_review | request_more_evidence
     decision_reason: str

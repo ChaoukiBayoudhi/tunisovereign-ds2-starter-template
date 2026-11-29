@@ -2,7 +2,7 @@
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
-
+from agent.llm import LLMClient, explain_gap_darja, generate_oral_question
 from agent.fixtures import HOLDER_DID, JOB
 from agent.skills.track6_skills import (
     JobMarketSkillGapAnalyzerSkill, PythonASTArchitectureAuditorSkill,
@@ -13,7 +13,7 @@ from agent.state import REQUIRED_SKILL, AgentState, decide
 auditor = PythonASTArchitectureAuditorSkill()
 gap_analyzer = JobMarketSkillGapAnalyzerSkill()
 minter = W3CVerifiableCredentialMinterSkill()
-
+llm = LLMClient()
 def initial_state(assessment: dict) -> AgentState:
     """Entrée du graphe : le résultat d'évaluation (M2) + l'offre + le titulaire."""
     return {
@@ -49,9 +49,16 @@ def compare(state: AgentState) -> dict:
 
 
 def ask_question(state: AgentState) -> dict:
-    question = "Pourquoi as-tu utilisé LEFT JOIN dans cette requête ?"
-    return {"oral_question": question, "trace": [f"question d'oral: {question}"]}
-
+    question, q_src = generate_oral_question(llm, state)
+    explanation, e_src = explain_gap_darja(llm, state)
+    return {
+        "oral_question": question,
+        "explanation_darja": explanation,
+        "trace": [
+            f"question d'oral ({q_src}): {question}",
+            f"explication darja ({e_src}): {explanation}",
+        ],
+    }
 
 def await_review(state: AgentState) -> dict:
     """Pause : le graphe s'arrête ici jusqu'à ce que la revue du mentor arrive."""
