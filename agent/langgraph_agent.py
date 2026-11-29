@@ -9,6 +9,7 @@ from agent.skills.track6_skills import (
     W3CVerifiableCredentialMinterSkill,
 )
 from agent.state import REQUIRED_SKILL, AgentState, decide
+from agent.context import context_line
 
 auditor = PythonASTArchitectureAuditorSkill()
 gap_analyzer = JobMarketSkillGapAnalyzerSkill()
@@ -32,7 +33,7 @@ def audit(state: AgentState) -> dict:
         f"audit: {s['assessment_id']} -> tests {state['tests_passed']}/{state['tests_total']} "
         f"({s['pass_rate']:.0%}), constats graves: {s['high_severity_count']}"
     )
-    return {"trace": [line]}
+    return {"trace": [line, context_line("audit")]}
 
 
 def compare(state: AgentState) -> dict:
@@ -41,7 +42,8 @@ def compare(state: AgentState) -> dict:
     return {
         "required_skills": r["required_skills"],
         "gap_report": gap,
-        "trace": [
+         "trace": [
+            context_line("compare"),
             f"mcp resource skills://job/{state['job_id']} -> exigences {r['required_skills']}",
             f"mcp tool match_evidence -> couvertes={gap['covered']} manquantes={gap['missing']}",
         ],
@@ -80,7 +82,10 @@ def issue(state: AgentState) -> dict:
     )
     return {
         "credential_id": result["credential_id"],
-        "trace": [f"skill W3CVerifiableCredentialMinterSkill -> {result['credential_id']} pour {REQUIRED_SKILL}"],
+        "trace": [
+            context_line("issue"),
+            f"skill W3CVerifiableCredentialMinterSkill -> {result['credential_id']} pour {REQUIRED_SKILL}",
+        ],
     }
 
 def request_evidence(state: AgentState) -> dict:
