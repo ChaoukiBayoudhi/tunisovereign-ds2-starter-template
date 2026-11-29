@@ -1,12 +1,15 @@
-"""PharmaSovereign LangGraph agent (LLM planner + deterministic policy gate)."""
+"""PharmaSovereign LangGraph agent (LLM planner, policy gate, human approval, checkpointing, DB trace)."""
 import logging
 import uuid
-from typing import Literal
+from contextlib import ExitStack
+from typing import Callable, Literal
 
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command, interrupt
 
 from agent.llm import react_plan
+from agent.recorder import save_execution
 from agent.state import AgentState
 
 logger = logging.getLogger(__name__)
@@ -41,7 +44,8 @@ def planner(state: AgentState) -> dict:
     """The LLM proposes a transfer plan (ReAct over the MCP tools)."""
     intent = state["intent"]
     proposal = react_plan(intent["gtin"], intent["from_gov"], intent["qty"])
-    return {"plan": proposal}
+    return {"plan": proposal,
+            "tools_invoked": state.get("tools_invoked", []) + proposal.get("tools_used", [])}
 
 
 def policy_gate(state: AgentState) -> dict:
@@ -61,9 +65,21 @@ def replan(state: AgentState) -> dict:
     return {"intent": intent, "step_count": state.get("step_count", 0) + 1}
 
 
+def human_approval(state: AgentState) -> dict:
+    """CRITICAL anomalies pause here until a human auditor decides (needs a checkpointer)."""
+    if state.get("anomaly", {}).get("severity") != "CRITICAL":
+        return {"human_approved": True}
+    decision = interrupt({"question": "Approve this transfer?", "plan": state["plan"]})
+    approved = bool(decision.get("approved")) if isinstance(decision, dict) else bool(decision)
+    logger.info("Human decision: approved=%s", approved)
+    return {"human_approved": approved}
+
+
 def alert_auditor(state: AgentState) -> dict:
-    """Too many failed replans: escalate to a human auditor."""
-    return {"errors": state.get("errors", []) + ["Escalated to auditor after max replans"]}
+    """Escalate to a human auditor (too many replans, or the human refused)."""
+    reason = ("Auditor refused the transfer" if state.get("policy_ok")
+              else "Escalated to auditor after max replans")
+    return {"errors": state.get("errors", []) + [reason]}
 
 
 def zk_prover(state: AgentState) -> dict:
@@ -76,13 +92,33 @@ def web3_execute(state: AgentState) -> dict:
     return {"tx_hash": "0x" + uuid.uuid4().hex.ljust(64, "0")}
 
 
-def route_after_policy(state: AgentState) -> Literal["zk_prover", "replan", "alert_auditor"]:
+def record(state: AgentState) -> dict:
+    """Save the finished run in AgentLoopExecution (never crashes the agent)."""
+    save_execution(state)
+    return {}
+
+
+def route_after_policy(state: AgentState) -> Literal["human_approval", "replan", "alert_auditor"]:
     """Conditional edge: where to go after the Policy_Gate."""
     if state.get("policy_ok"):
-        return "zk_prover"
+        return "human_approval"
     if state.get("step_count", 0) >= MAX_REPLANS:
         return "alert_auditor"
     return "replan"
+
+
+def route_after_human(state: AgentState) -> Literal["zk_prover", "alert_auditor"]:
+    """Conditional edge: continue only if the human (or the rules) approved."""
+    return "zk_prover" if state.get("human_approved") else "alert_auditor"
+
+
+def traced(name: str, fn: Callable[[AgentState], dict]) -> Callable[[AgentState], dict]:
+    """Wrap a node so that every execution is appended to state['trace']."""
+    def wrapper(state: AgentState) -> dict:
+        update = dict(fn(state))
+        update["trace"] = state.get("trace", []) + [name]
+        return update
+    return wrapper
 
 
 def build_graph(checkpointer=None):
@@ -90,9 +126,10 @@ def build_graph(checkpointer=None):
     for name, fn in [("intake", intake), ("mcp_context", mcp_context),
                      ("ml_verify", ml_verify), ("planner", planner),
                      ("policy_gate", policy_gate), ("replan", replan),
-                     ("alert_auditor", alert_auditor), ("zk_prover", zk_prover),
-                     ("web3_execute", web3_execute)]:
-        builder.add_node(name, fn)
+                     ("human_approval", human_approval), ("alert_auditor", alert_auditor),
+                     ("zk_prover", zk_prover), ("web3_execute", web3_execute),
+                     ("record", record)]:
+        builder.add_node(name, traced(name, fn))
 
     builder.add_edge(START, "intake")
     builder.add_edge("intake", "mcp_context")
@@ -101,20 +138,43 @@ def build_graph(checkpointer=None):
     builder.add_edge("planner", "policy_gate")
     builder.add_conditional_edges("policy_gate", route_after_policy)
     builder.add_edge("replan", "planner")              # the cycle
+    builder.add_conditional_edges("human_approval", route_after_human)
     builder.add_edge("zk_prover", "web3_execute")
-    builder.add_edge("web3_execute", END)
-    builder.add_edge("alert_auditor", END)
+    builder.add_edge("web3_execute", "record")
+    builder.add_edge("alert_auditor", "record")
+    builder.add_edge("record", END)
     return builder.compile(checkpointer=checkpointer or MemorySaver())
 
 
+def _open_checkpointer(stack: ExitStack):
+    """PostgreSQL checkpointer if reachable, otherwise in-memory (the agent never crashes)."""
+    try:
+        from agent.checkpoint import get_checkpointer
+        return stack.enter_context(get_checkpointer())
+    except Exception:
+        logger.exception("PostgreSQL checkpointer unavailable, using MemorySaver")
+        return MemorySaver()
+
+
 def run_agent(trigger_source: str, payload: dict) -> str:
-    """Entry point used by the other members. Returns the thread_id."""
+    """Entry point used by the other members. Returns the thread_id.
+
+    A CRITICAL anomaly pauses at human_approval; call resume_agent() to continue."""
     thread_id = payload.get("thread_id") or f"thread-{uuid.uuid4().hex[:8]}"
-    graph = build_graph()
-    graph.invoke({"thread_id": thread_id, "trigger_source": trigger_source,
-                  "anomaly": payload},
-                 config={"configurable": {"thread_id": thread_id}})
+    with ExitStack() as stack:
+        graph = build_graph(_open_checkpointer(stack))
+        graph.invoke({"thread_id": thread_id, "trigger_source": trigger_source,
+                      "anomaly": payload},
+                     config={"configurable": {"thread_id": thread_id}})
     return thread_id
+
+
+def resume_agent(thread_id: str, approved: bool) -> dict:
+    """Resume a paused thread with the auditor's decision."""
+    with ExitStack() as stack:
+        graph = build_graph(_open_checkpointer(stack))
+        return graph.invoke(Command(resume={"approved": approved}),
+                            config={"configurable": {"thread_id": thread_id}})
 
 
 if __name__ == "__main__":
@@ -126,3 +186,4 @@ if __name__ == "__main__":
     print("policy_ok:", result["policy_ok"], "| replans:", result["step_count"])
     print("plan:", result.get("plan"))
     print("tx_hash:", result.get("tx_hash"))
+    print("trace:", result.get("trace"))
