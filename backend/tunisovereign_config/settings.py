@@ -90,6 +90,22 @@ DATABASES = {
     }
 }
 
+# Redis-backed cache and Channels layer. In Docker, set REDIS_URL to
+# redis://redis:6379/0; for a local development server, localhost works.
+REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
+CACHES = {
+    "default": {
+        "BACKEND": "django.core.cache.backends.redis.RedisCache",
+        "LOCATION": REDIS_URL,
+    }
+}
+CHANNEL_LAYERS = {
+    "default": {
+        "BACKEND": "channels_redis.core.RedisChannelLayer",
+        "CONFIG": {"hosts": [REDIS_URL]},
+    }
+}
+
 AUTH_USER_MODEL = 'tunisovereign_core.StakeholderUser'
 
 # Password validation
