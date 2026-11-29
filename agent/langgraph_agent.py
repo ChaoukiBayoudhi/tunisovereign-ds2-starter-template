@@ -1,12 +1,18 @@
-from agent.mcp_client import match_via_mcp
 """Graphe LangGraph Track 6 : audit -> comparaison -> question -> pause mentor -> décision."""
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
 from agent.fixtures import HOLDER_DID, JOB
-from agent.state import AgentState, decide, pass_rate
+from agent.skills.track6_skills import (
+    JobMarketSkillGapAnalyzerSkill, PythonASTArchitectureAuditorSkill,
+    W3CVerifiableCredentialMinterSkill,
+)
+from agent.state import REQUIRED_SKILL, AgentState, decide
 
+auditor = PythonASTArchitectureAuditorSkill()
+gap_analyzer = JobMarketSkillGapAnalyzerSkill()
+minter = W3CVerifiableCredentialMinterSkill()
 
 def initial_state(assessment: dict) -> AgentState:
     """Entrée du graphe : le résultat d'évaluation (M2) + l'offre + le titulaire."""
@@ -21,20 +27,22 @@ def initial_state(assessment: dict) -> AgentState:
 
 
 def audit(state: AgentState) -> dict:
+    s = auditor.run(dict(state))
     line = (
-        f"audit: {state['assessment_id']} -> tests {state['tests_passed']}/{state['tests_total']} "
-        f"({pass_rate(state):.0%}), constats graves: {state.get('high_severity_count', 0)}"
+        f"audit: {s['assessment_id']} -> tests {state['tests_passed']}/{state['tests_total']} "
+        f"({s['pass_rate']:.0%}), constats graves: {s['high_severity_count']}"
     )
     return {"trace": [line]}
 
 
 def compare(state: AgentState) -> dict:
-    job, gap = match_via_mcp(state["job_id"], state.get("skills_with_evidence", []))
+    r = gap_analyzer.run(state["job_id"], state.get("skills_with_evidence", []))
+    gap = {"covered": r["covered"], "missing": r["missing"]}
     return {
-        "required_skills": job["required_skills"],
+        "required_skills": r["required_skills"],
         "gap_report": gap,
         "trace": [
-            f"mcp resource skills://job/{state['job_id']} -> exigences {job['required_skills']}",
+            f"mcp resource skills://job/{state['job_id']} -> exigences {r['required_skills']}",
             f"mcp tool match_evidence -> couvertes={gap['covered']} manquantes={gap['missing']}",
         ],
     }
@@ -57,9 +65,16 @@ def decide_node(state: AgentState) -> dict:
 
 
 def issue(state: AgentState) -> dict:
-    # Émission SIMULÉE : sera remplacée par W3CVerifiableCredentialMinterSkill (service de M4).
-    return {"credential_id": "VC-001", "trace": ["émission simulée: VC-001 pour sql"]}
-
+    result = minter.run(
+        submission_id=state["submission_id"],
+        review=state["review"],
+        holder_did=state["holder_did"],
+        skill=REQUIRED_SKILL,
+    )
+    return {
+        "credential_id": result["credential_id"],
+        "trace": [f"skill W3CVerifiableCredentialMinterSkill -> {result['credential_id']} pour {REQUIRED_SKILL}"],
+    }
 
 def request_evidence(state: AgentState) -> dict:
     decision, reason = decide(state)
