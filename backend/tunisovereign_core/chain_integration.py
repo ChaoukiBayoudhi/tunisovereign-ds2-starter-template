@@ -1,17 +1,20 @@
 """Integration blockchain <-> Django 
 
 anchor_and_record(...) : Skill ZK (commitment sale) -> ancrage on-chain -> OnChainZKReceipt -> verification.
-verify_receipt(receipt) : relit le contrat et recalcule le commitment avec le sel garde en base.
+record_receipt(...)    : pour l'agent de C, qui a deja fait le commitment et l'ancrage -> recu + verification.
+verify_receipt(receipt): relit le contrat et recalcule le commitment avec le sel garde en base.
 
 Utilise par :
-  - l'agent de C (noeud Web3_Execute) : anchor_and_record(execution, ...)
-  - POST /api/v1/custody-transfers/<id>/anchor/  (auditeur)
-  - GET  /api/v1/zk-receipts/<id>/verify/        (auditeur)
+  - l'agent de C (noeud Web3_Execute) : record_receipt(execution, zk=..., chain=..., transfer=..., governorate=...)
+  - POST /api/v1/custody-transfers/{id}/anchor/  (auditeur) : anchor_and_record
+  - GET  /api/v1/zk-receipts/{id}/verify/        (auditeur) : verify_receipt
 """
 from chain.client import AnchorRejected, anchor_commitment, get_settlement
 from skills.zk_custody_prover import ZKBatchCustodyProverSkill
 
 from .models import AgentLoopExecution, OnChainZKReceipt
+
+TRANSFER_FIELDS = ("batch_id", "lot_number", "from_facility", "to_facility", "quantity")
 
 
 class CommitmentRefused(Exception):
@@ -39,18 +42,31 @@ def anchor_and_record(execution: AgentLoopExecution, *, batch_id: str, lot_numbe
     if not zk["ok"]:
         raise CommitmentRefused(zk["reasons"])
 
-    units = zk["public_inputs"]["units"]
-    max_units = zk["public_inputs"]["max_units"]
-    chain = anchor_commitment(zk["commitment"], governorate, execution.thread_id, units, max_units)
+    chain = anchor_commitment(zk["commitment"], governorate, execution.thread_id,
+                              zk["public_inputs"]["units"], zk["public_inputs"]["max_units"])
+    return record_receipt(execution, zk=zk, chain=chain, transfer=transfer, governorate=governorate)
 
+
+def record_receipt(execution: AgentLoopExecution, *, zk: dict, chain: dict,
+                   transfer: dict, governorate: str) -> OnChainZKReceipt:
+    """Enregistre le recu d'un ancrage DEJA fait, puis le verifie (pas de 2e transaction).
+
+    zk       = sortie de ZKBatchCustodyProverSkill (commitment, salt, public_inputs)
+    chain    = sortie de anchor_commitment (tx_hash, block, network, contract)
+    transfer = les 5 champs EXACTS donnes a la Skill (batch_id, lot_number, from_facility,
+               to_facility, quantity) : un seul caractere different et la verification echoue.
+    """
     receipt = OnChainZKReceipt.objects.create(
         agent_execution=execution,
         zk_commitment_hash=zk["commitment"],
         salt_hex=zk["salt"],
         public_inputs_json={
-            "units": units, "max_units": max_units, "governorate": governorate,
-            "thread_id": execution.thread_id, "contract": chain["contract"],
-            "transfer": transfer,  # detail du transfert : en base seulement, jamais on-chain
+            "units": zk["public_inputs"]["units"],
+            "max_units": zk["public_inputs"]["max_units"],
+            "governorate": governorate,
+            "thread_id": execution.thread_id,
+            "contract": chain.get("contract"),
+            "transfer": {k: transfer[k] for k in TRANSFER_FIELDS},  # en base seulement, jamais on-chain
         },
         tx_hash=chain["tx_hash"],
         block_number=chain["block"],
@@ -87,4 +103,4 @@ def verify_receipt(receipt: OnChainZKReceipt) -> dict:
             "checks": checks, "on_chain": on_chain}
 
 
-__all__ = ["anchor_and_record", "verify_receipt", "CommitmentRefused", "AnchorRejected"]
+__all__ = ["anchor_and_record", "record_receipt", "verify_receipt", "CommitmentRefused", "AnchorRejected"]
