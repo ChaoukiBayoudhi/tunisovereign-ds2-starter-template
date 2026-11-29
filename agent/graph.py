@@ -1,4 +1,4 @@
-"""PharmaSovereign LangGraph agent (LLM planner, policy gate, human approval, checkpointing, DB trace)."""
+"""PharmaSovereign LangGraph agent: LLM planner, policy gate, human approval, real Skills."""
 import logging
 import uuid
 from contextlib import ExitStack
@@ -8,8 +8,9 @@ from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
+from agent.integrations import anchor_on_chain, make_commitment, verify_scan
 from agent.llm import react_plan
-from agent.recorder import save_execution
+from agent.recorder import save_execution, trace_as_dicts
 from agent.state import AgentState
 
 logger = logging.getLogger(__name__)
@@ -17,13 +18,14 @@ MAX_REPLANS = 3
 
 
 def intake(state: AgentState) -> dict:
-    """Read the trigger (anomaly event or text command) and set the intent."""
+    """Read the trigger, set the intent and verify the scan with A's GS1 skill (if any)."""
     logger.info("Intake: %s", state.get("trigger_source"))
     anomaly = state.get("anomaly", {})
     return {
         "intent": {"action": "REBALANCE", "gtin": anomaly.get("gtin", "06191234567890"),
                    "from_gov": anomaly.get("governorate", "Tunis"),
                    "qty": anomaly.get("qty", 3000)},
+        "gs1": verify_scan(anomaly),
         "step_count": 0,
         "errors": [],
     }
@@ -36,7 +38,7 @@ def mcp_context(state: AgentState) -> dict:
 
 
 def ml_verify(state: AgentState) -> dict:
-    """Confirm the anomaly (MOCK: will call B's ColdChain skill later)."""
+    """Confirm the anomaly (MOCK: B's ColdChain skill is not available yet)."""
     return {"anomaly": {**state.get("anomaly", {}), "verified": True}}
 
 
@@ -76,26 +78,52 @@ def human_approval(state: AgentState) -> dict:
 
 
 def alert_auditor(state: AgentState) -> dict:
-    """Escalate to a human auditor (too many replans, or the human refused)."""
-    reason = ("Auditor refused the transfer" if state.get("policy_ok")
-              else "Escalated to auditor after max replans")
+    """Escalate to a human auditor (bad scan, too many replans, or the human refused)."""
+    gs1 = state.get("gs1") or {}
+    if gs1 and not gs1.get("valid"):
+        reason = "GS1 scan rejected: " + ", ".join(gs1.get("reasons", []))
+    elif state.get("policy_ok"):
+        reason = "Auditor refused the transfer"
+    else:
+        reason = "Escalated to auditor after max replans"
     return {"errors": state.get("errors", []) + [reason]}
 
 
 def zk_prover(state: AgentState) -> dict:
-    """Create the commitment (MOCK: will call D's ZK skill later)."""
-    return {"commitment": "0x" + uuid.uuid4().hex.ljust(64, "0")}
+    """Create the salted commitment with D's ZK skill. The salt stays off-chain."""
+    result = make_commitment(state)
+    if not result.get("ok"):
+        reasons = ", ".join(result.get("reasons", [])) or "unknown"
+        return {"errors": state.get("errors", []) + ["ZK commitment failed: " + reasons]}
+    return {"commitment": result["commitment"], "zk_salt": result["salt"],
+            "zk_public": result["public_inputs"]}
 
 
 def web3_execute(state: AgentState) -> dict:
-    """Anchor on-chain (MOCK: will call D's anchor_commitment later)."""
-    return {"tx_hash": "0x" + uuid.uuid4().hex.ljust(64, "0")}
+    """Anchor the commitment on-chain with D's client. No commitment = nothing to anchor."""
+    if not state.get("commitment"):
+        return {}
+    public = state["zk_public"]
+    result = anchor_on_chain(state["commitment"], state["plan"].get("to_gov", ""),
+                             state["thread_id"], public["units"], public["max_units"])
+    if not result.get("ok"):
+        return {"errors": state.get("errors", [])
+                + ["On-chain anchoring failed: " + result.get("error", "unknown")]}
+    return {"tx_hash": result["tx_hash"],
+            "chain": {"block": result.get("block"), "network": result.get("network"),
+                      "contract": result.get("contract")}}
 
 
 def record(state: AgentState) -> dict:
     """Save the finished run in AgentLoopExecution (never crashes the agent)."""
     save_execution(state)
     return {}
+
+
+def route_after_intake(state: AgentState) -> Literal["mcp_context", "alert_auditor"]:
+    """Conditional edge: a rejected scan goes straight to the auditor, nothing is planned."""
+    gs1 = state.get("gs1")
+    return "alert_auditor" if gs1 and not gs1.get("valid") else "mcp_context"
 
 
 def route_after_policy(state: AgentState) -> Literal["human_approval", "replan", "alert_auditor"]:
@@ -132,7 +160,7 @@ def build_graph(checkpointer=None):
         builder.add_node(name, traced(name, fn))
 
     builder.add_edge(START, "intake")
-    builder.add_edge("intake", "mcp_context")
+    builder.add_conditional_edges("intake", route_after_intake)
     builder.add_edge("mcp_context", "ml_verify")
     builder.add_edge("ml_verify", "planner")
     builder.add_edge("planner", "policy_gate")
@@ -156,25 +184,72 @@ def _open_checkpointer(stack: ExitStack):
         return MemorySaver()
 
 
-def run_agent(trigger_source: str, payload: dict) -> str:
-    """Entry point used by the other members. Returns the thread_id.
+def _explain(thread_id: str, values: dict, paused: bool) -> str:
+    """One readable sentence describing the outcome of a run."""
+    plan = values.get("plan", {})
+    head = f"[PharmaSovereign Agent | Thread {thread_id}] "
+    move = (f"{plan.get('approved', plan.get('qty'))} units of {plan.get('gtin')} "
+            f"from {plan.get('from_gov')} to {plan.get('to_gov')}") if plan else "the requested transfer"
+    if paused:
+        return head + f"CRITICAL anomaly: waiting for an auditor to approve the transfer of {move}."
+    if values.get("tx_hash"):
+        return head + (f"Transfer of {move} approved. Commitment {str(values.get('commitment'))[:18]}... "
+                       f"anchored in tx {str(values['tx_hash'])[:18]}... "
+                       f"(block {values.get('chain', {}).get('block')}).")
+    errors = "; ".join(values.get("errors", [])) or "unknown reason"
+    return head + f"No transfer executed: {errors}"
 
-    A CRITICAL anomaly pauses at human_approval; call resume_agent() to continue."""
+
+def _result(thread_id: str, graph, config: dict) -> dict:
+    """Public result of a run: the dict returned to the other members."""
+    snapshot = graph.get_state(config)
+    values, paused = snapshot.values, bool(snapshot.next)
+    status = "PAUSED" if paused else ("ANCHORED" if values.get("tx_hash") else "ESCALATED")
+    return {
+        "thread_id": thread_id,
+        "status": status,                      # PAUSED | ANCHORED | ESCALATED | FAILED
+        "final_explanation": _explain(thread_id, values, paused),
+        "skills_trace": trace_as_dicts(values.get("trace", [])),
+        "tx_hash": values.get("tx_hash"),
+        "errors": values.get("errors", []),
+    }
+
+
+def _failed(thread_id: str, exc: Exception) -> dict:
+    logger.exception("Agent run failed")
+    return {"thread_id": thread_id, "status": "FAILED", "tx_hash": None,
+            "final_explanation": f"[PharmaSovereign Agent | Thread {thread_id}] "
+                                 f"Run failed: {type(exc).__name__}",
+            "skills_trace": [], "errors": [str(exc)]}
+
+
+def run_agent(trigger_source: str, payload: dict) -> dict:
+    """Official entry point (A's REST endpoint, B's detection). Never raises.
+
+    Returns {thread_id, status, final_explanation, skills_trace, tx_hash, errors}.
+    A CRITICAL anomaly returns status PAUSED until resume_agent() is called."""
     thread_id = payload.get("thread_id") or f"thread-{uuid.uuid4().hex[:8]}"
-    with ExitStack() as stack:
-        graph = build_graph(_open_checkpointer(stack))
-        graph.invoke({"thread_id": thread_id, "trigger_source": trigger_source,
-                      "anomaly": payload},
-                     config={"configurable": {"thread_id": thread_id}})
-    return thread_id
+    config = {"configurable": {"thread_id": thread_id}}
+    try:
+        with ExitStack() as stack:
+            graph = build_graph(_open_checkpointer(stack))
+            graph.invoke({"thread_id": thread_id, "trigger_source": trigger_source,
+                          "anomaly": payload}, config=config)
+            return _result(thread_id, graph, config)
+    except Exception as exc:  # frontier: the callers must always get a dict
+        return _failed(thread_id, exc)
 
 
 def resume_agent(thread_id: str, approved: bool) -> dict:
-    """Resume a paused thread with the auditor's decision."""
-    with ExitStack() as stack:
-        graph = build_graph(_open_checkpointer(stack))
-        return graph.invoke(Command(resume={"approved": approved}),
-                            config={"configurable": {"thread_id": thread_id}})
+    """Resume a paused thread with the auditor's decision. Same result format as run_agent."""
+    config = {"configurable": {"thread_id": thread_id}}
+    try:
+        with ExitStack() as stack:
+            graph = build_graph(_open_checkpointer(stack))
+            graph.invoke(Command(resume={"approved": approved}), config=config)
+            return _result(thread_id, graph, config)
+    except Exception as exc:
+        return _failed(thread_id, exc)
 
 
 if __name__ == "__main__":
@@ -186,4 +261,5 @@ if __name__ == "__main__":
     print("policy_ok:", result["policy_ok"], "| replans:", result["step_count"])
     print("plan:", result.get("plan"))
     print("tx_hash:", result.get("tx_hash"))
+    print("errors:", result.get("errors"))
     print("trace:", result.get("trace"))

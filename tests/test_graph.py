@@ -1,10 +1,12 @@
-"""Graph routing tests (no network, no database: LLM planner and recorder are faked)."""
+"""Graph tests (no network, no database: LLM, Skills, blockchain and recorder are faked)."""
 import pytest
 from langgraph.types import Command
 
 from agent import graph as graph_module
-from agent.graph import build_graph, route_after_human, route_after_policy
+from agent import integrations
+from agent.graph import build_graph, route_after_human, route_after_intake, route_after_policy
 from agent.recorder import build_record
+from skills.zk_custody_prover import ZKBatchCustodyProverSkill
 
 
 def fake_react_plan(gtin, from_gov, qty):
@@ -19,9 +21,22 @@ def stubborn_react_plan(gtin, from_gov, qty):
             "rationale": "fake", "source": "llm", "tools_used": []}
 
 
+def fake_make_commitment(state):
+    return {"ok": True, "commitment": "0x" + "ab" * 32, "salt": "cd" * 32,
+            "public_inputs": {"units": state["plan"]["approved"], "max_units": 9000}}
+
+
+def fake_anchor(commitment, governorate, thread_id, units, max_units):
+    return {"ok": True, "tx_hash": "0x" + "12" * 32, "block": 7,
+            "network": "anvil-31337", "contract": "0xabc"}
+
+
 @pytest.fixture(autouse=True)
-def use_fake_llm(monkeypatch):
+def use_fakes(monkeypatch):
     monkeypatch.setattr(graph_module, "react_plan", fake_react_plan)
+    monkeypatch.setattr(graph_module, "verify_scan", lambda anomaly: {})   # no scan
+    monkeypatch.setattr(graph_module, "make_commitment", fake_make_commitment)
+    monkeypatch.setattr(graph_module, "anchor_on_chain", fake_anchor)
 
 
 @pytest.fixture(autouse=True)
@@ -48,6 +63,7 @@ def test_small_request_passes_first_time():
     assert result["step_count"] == 0          # no replan needed
     assert result["human_approved"] is True   # not CRITICAL: no pause
     assert result["tx_hash"].startswith("0x")
+    assert result["chain"]["block"] == 7
 
 
 def test_large_request_is_replanned_once():
@@ -90,6 +106,52 @@ def test_critical_refused_by_human_never_anchors():
     assert "Auditor refused the transfer" in result["errors"]
 
 
+def test_rejected_scan_goes_to_auditor_and_nothing_is_planned(monkeypatch):
+    monkeypatch.setattr(graph_module, "verify_scan", lambda anomaly: {
+        "valid": False, "reasons": ["WRONG_GOVERNORATE"],
+        "diversion_suspected": True, "batch_id": "b1"})
+    result = run("t-scan", {"qty": 3000, "gtin": "x", "lot_number": "y"})
+    assert "plan" not in result and "tx_hash" not in result
+    assert "planner" not in result["trace"]
+    assert "GS1 scan rejected: WRONG_GOVERNORATE" in result["errors"]
+
+
+def test_zk_failure_anchors_nothing(monkeypatch):
+    monkeypatch.setattr(graph_module, "make_commitment",
+                        lambda state: {"ok": False, "reasons": ["QUOTA_BREACH"]})
+    result = run("t-zk", {"qty": 3000})
+    assert "tx_hash" not in result
+    assert "ZK commitment failed: QUOTA_BREACH" in result["errors"]
+
+
+def test_anchoring_failure_never_invents_a_tx_hash(monkeypatch):
+    monkeypatch.setattr(graph_module, "anchor_on_chain",
+                        lambda *args: {"ok": False, "error": "ConnectionError: Anvil down"})
+    result = run("t-chain", {"qty": 3000})
+    assert "tx_hash" not in result
+    assert any(e.startswith("On-chain anchoring failed") for e in result["errors"])
+
+
+def test_real_zk_skill_commitment_can_be_verified():
+    state = {"plan": {"gtin": "06191234567890", "from_gov": "Tunis",
+                      "to_gov": "Tataouine", "approved": 3000},
+             "anomaly": {"lot_number": "LOT-1"}, "stock_info": {"stock": {"Tunis": 9000}}}
+    out = integrations.make_commitment(state)
+    assert out["ok"] is True
+    assert out["public_inputs"] == {"units": 3000, "max_units": 9000}
+    check = ZKBatchCustodyProverSkill().run({
+        "mode": "verify", "commitment": out["commitment"], "salt": out["salt"],
+        "batch_id": "06191234567890", "lot_number": "LOT-1",
+        "from_facility": "Tunis", "to_facility": "Tataouine", "quantity": 3000})
+    assert check["ok"] is True
+
+
+def test_route_after_intake():
+    assert route_after_intake({"gs1": {}}) == "mcp_context"
+    assert route_after_intake({"gs1": {"valid": True}}) == "mcp_context"
+    assert route_after_intake({"gs1": {"valid": False}}) == "alert_auditor"
+
+
 def test_route_after_policy():
     assert route_after_policy({"policy_ok": True}) == "human_approval"
     assert route_after_policy({"policy_ok": False, "step_count": 1}) == "replan"
@@ -119,6 +181,7 @@ def test_build_record_success_and_escalation():
         "tx_hash": "0x" + "ab" * 32, "step_count": 1, "errors": []})
     assert ok["confidence_score"] == 0.8      # 0.9 (LLM) - 0.1 (one replan)
     assert ok["mcp_tools_invoked"] == ["query_national_stock"]
+    assert ok["skills_executed"][0] == {"step": 1, "name": "intake"}
     assert "Anchored" in ok["final_recommendation"]
 
     failed = build_record({"thread_id": "t", "errors": ["Escalated to auditor after max replans"]})
