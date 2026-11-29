@@ -239,6 +239,77 @@ def darja_intent_webhook(request):
 # ===================== 6. Scan GS1 =====================
 @api_view(["POST"])
 @permission_classes([IsPharmacist])
+def darja_intent_webhook(request):
+    """POST /api/v1/darja-intent/ : lance l'agent (bloquant, quelques secondes)."""
+    import uuid
+
+    data = request.data
+    payload = data.dict() if hasattr(data, "dict") else dict(data)
+    payload["thread_id"] = payload.get("thread_id") or f"darja-{uuid.uuid4().hex[:12]}"
+    payload.setdefault("darja_input", "")
+    payload["transcript"] = payload["darja_input"]
+    payload["requested_by"] = request.user.username
+
+    node_code = payload.get("node_code")
+    if node_code and request.user.role == "PHARMACIST":
+        node = PharmacyNode.objects.select_related("facility").filter(node_code=node_code).first()
+        if node is not None and node.facility.governorate != request.user.governorate:
+            return Response({"detail": "Ce noeud n'appartient pas à votre gouvernorat."},
+                            status=status.HTTP_403_FORBIDDEN)
+    try:
+        from agent.graph import run_agent
+    except ImportError:
+        return Response({"status": "FAILED", "thread_id": payload["thread_id"],
+                         "errors": ["Agent introuvable (import agent.graph impossible)."]},
+                        status=status.HTTP_202_ACCEPTED)
+    try:
+        result = run_agent(trigger_source="DARJA_TEXT", payload=payload)
+    except Exception as exc:
+        return Response({"status": "FAILED", "thread_id": payload["thread_id"], "errors": [str(exc)]},
+                        status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+    return Response(result, status=status.HTTP_200_OK)
+
+
+@api_view(["POST"])
+@permission_classes([IsRegionalAuditor])
+def approve_agent(request):
+    """POST /api/v1/agent/approve/ {"thread_id": "...", "approved": true|false}"""
+    thread_id = request.data.get("thread_id")
+    approved = request.data.get("approved")
+    if not thread_id or not isinstance(approved, bool):
+        return Response({"detail": "Champs obligatoires : thread_id (texte) et approved (true ou false)."},
+                        status=status.HTTP_400_BAD_REQUEST)
+    try:
+        from agent.graph import resume_agent
+    except ImportError:
+        return Response({"detail": "resume_agent introuvable."}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+    try:
+        result = resume_agent(thread_id, approved)
+    except Exception as exc:
+        return Response({"status": "FAILED", "thread_id": thread_id, "errors": [str(exc)]},
+                        status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+    return Response(result, status=status.HTTP_200_OK)
+
+
+@api_view(["GET"])
+@permission_classes([IsRegionalAuditor])
+def agent_executions(request):
+    """GET /api/v1/agent/executions/ : dernières exécutions terminées."""
+    rows = AgentLoopExecution.objects.select_related("zk_receipt").order_by("-created_at")[:30]
+    out = []
+    for e in rows:
+        receipt = getattr(e, "zk_receipt", None)
+        out.append({
+            "thread_id": e.thread_id,
+            "trigger_source": e.trigger_source,
+            "created_at": e.created_at.isoformat(),
+            "summary": (e.final_recommendation or "")[:200],
+            "tx_hash": receipt.tx_hash if receipt else None,
+        })
+    return Response(out, status=status.HTTP_200_OK)
+
+@api_view(["POST"])
+@permission_classes([IsPharmacist])
 def scan_barcode(request):
     """
     POST /api/v1/scan/
