@@ -9,6 +9,11 @@ logger = logging.getLogger(__name__)
 BACKEND_DIR = Path(__file__).resolve().parent.parent / "backend"
 
 
+def trace_as_dicts(trace: list[str]) -> list[dict[str, Any]]:
+    """['intake', 'planner'] -> [{'step': 1, 'name': 'intake'}, {'step': 2, 'name': 'planner'}]"""
+    return [{"step": i, "name": name} for i, name in enumerate(trace, start=1)]
+
+
 def build_record(state: dict[str, Any]) -> dict[str, Any]:
     """Map the agent state to the fields of AgentLoopExecution (pure function, easy to test)."""
     plan = state.get("plan", {})
@@ -34,14 +39,14 @@ def build_record(state: dict[str, Any]) -> dict[str, Any]:
         "darja_transcript": state.get("transcript", ""),
         "parsed_intent_json": state.get("intent", {}),
         "mcp_tools_invoked": list(state.get("tools_invoked", [])),
-        "skills_executed": list(state.get("trace", [])),
+        "skills_executed": trace_as_dicts(state.get("trace", [])),
         "final_recommendation": recommendation,
         "confidence_score": confidence,
     }
 
 
 def _setup_django() -> None:
-    """Make the Django ORM usable from the agent process."""
+    """Make the Django ORM usable from the agent process (no-op if Django already runs)."""
     import django
     from django.apps import apps
 
@@ -53,7 +58,9 @@ def _setup_django() -> None:
 
 
 def save_execution(state: dict[str, Any]) -> int | None:
-    """Write one AgentLoopExecution row. Never raises: the agent must not crash on a DB error."""
+    """Write one AgentLoopExecution row with .objects.create (post_save signal fires).
+
+    Never raises: the agent must not crash on a database error."""
     try:
         _setup_django()
         from tunisovereign_core.models import AgentLoopExecution
