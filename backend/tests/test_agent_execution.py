@@ -1,9 +1,10 @@
-"""run_agent writes an AgentLoopExecution (LLM, scan, ZK and blockchain are simulated)."""
+"""run_agent writes an AgentLoopExecution and its receipt (LLM, scan, ZK and blockchain are simulated)."""
 import pytest
 from langgraph.checkpoint.memory import MemorySaver
 
 from agent import graph as graph_module
-from tunisovereign_core.models import AgentLoopExecution
+from agent import recorder as recorder_module
+from tunisovereign_core.models import AgentLoopExecution, OnChainZKReceipt
 
 
 @pytest.fixture(autouse=True)
@@ -20,6 +21,7 @@ def simulate(monkeypatch):
     monkeypatch.setattr(graph_module, "anchor_on_chain", lambda *args: {
         "ok": True, "tx_hash": "0x" + "12" * 32, "block": 7,
         "network": "anvil-31337", "contract": "0xabc"})
+    monkeypatch.setattr(recorder_module, "_verify_on_chain", lambda receipt: None)
 
 
 def test_run_agent_creates_an_agent_loop_execution(db):
@@ -56,3 +58,27 @@ def test_refused_critical_run_is_saved_as_escalated(db):
     assert done["status"] == "ESCALATED"
     assert "Auditor refused the transfer" in done["errors"]
     assert AgentLoopExecution.objects.get(thread_id="t-db-3").confidence_score == 0.0
+
+
+def test_anchored_run_creates_a_receipt_linked_to_the_execution(db):
+    graph_module.run_agent("ANOMALY", {"thread_id": "t-db-4", "qty": 3000})
+
+    execution = AgentLoopExecution.objects.get(thread_id="t-db-4")
+    receipt = execution.zk_receipt                      # OneToOne, created after the execution
+    assert receipt.tx_hash == "0x" + "12" * 32
+    assert receipt.zk_commitment_hash == "0x" + "ab" * 32
+    assert receipt.block_number == 7
+    assert receipt.network_name == "anvil-31337"
+    pub = receipt.public_inputs_json
+    assert pub["governorate"] == "Tataouine"
+    assert pub["allocated_units"] == 3000 and pub["max_units"] == 9000
+    assert receipt.salt_hex == "cd" * 32                # off-chain, in its own field
+    assert "cd" * 32 not in str(pub)                    # never in the public inputs
+
+
+def test_escalated_run_creates_no_receipt(db):
+    graph_module.run_agent("ANOMALY", {"thread_id": "t-db-5", "qty": 3000, "severity": "CRITICAL"})
+    graph_module.resume_agent("t-db-5", approved=False)
+
+    assert AgentLoopExecution.objects.filter(thread_id="t-db-5").exists()
+    assert not OnChainZKReceipt.objects.filter(agent_execution__thread_id="t-db-5").exists()

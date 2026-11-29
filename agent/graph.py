@@ -96,7 +96,7 @@ def zk_prover(state: AgentState) -> dict:
         reasons = ", ".join(result.get("reasons", [])) or "unknown"
         return {"errors": state.get("errors", []) + ["ZK commitment failed: " + reasons]}
     return {"commitment": result["commitment"], "zk_salt": result["salt"],
-            "zk_public": result["public_inputs"]}
+            "zk_public": result["public_inputs"], "zk_transfer": result.get("transfer", {})}
 
 
 def web3_execute(state: AgentState) -> dict:

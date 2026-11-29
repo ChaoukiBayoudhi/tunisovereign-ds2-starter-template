@@ -25,7 +25,9 @@ def verify_scan(anomaly: dict[str, Any]) -> dict[str, Any]:
 
 
 def make_commitment(state: dict[str, Any]) -> dict[str, Any]:
-    """Run D's ZK skill on the approved transfer. Returns {"ok": ..., ...}."""
+    """Run D's ZK skill on the approved transfer. Returns {"ok": ..., ...}.
+
+    On success the result also carries "transfer": the exact fields that were committed."""
     plan = state.get("plan", {})
     anomaly = state.get("anomaly", {})
     stock = state.get("stock_info", {}).get("stock", {})
@@ -42,7 +44,13 @@ def make_commitment(state: dict[str, Any]) -> dict[str, Any]:
     }
     try:
         from skills.zk_custody_prover import ZKBatchCustodyProverSkill
-        return ZKBatchCustodyProverSkill().run(data)
+        result = ZKBatchCustodyProverSkill().run(data)
+        if result.get("ok"):
+            transfer = {key: data[key] for key in
+                        ("batch_id", "lot_number", "from_facility", "to_facility", "quantity")}
+            transfer["quantity"] = int(transfer["quantity"])
+            result = {**result, "transfer": transfer}
+        return result
     except Exception:
         logger.exception("ZK skill failed")
         return {"ok": False, "reasons": ["ZK_SKILL_ERROR"]}

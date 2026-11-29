@@ -21,4 +21,5 @@ class AgentState(TypedDict, total=False):
     gs1: dict[str, Any]         # result of A's GS1 skill ({} = no scan to verify)
     zk_salt: str                # salt of the commitment: must stay off-chain
     zk_public: dict[str, Any]   # public inputs of the commitment (units, max_units)
+    zk_transfer: dict[str, Any] # committed transfer details (needed to verify the receipt)
     chain: dict[str, Any]       # block, network and contract returned by the anchoring
