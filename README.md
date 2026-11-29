@@ -137,7 +137,7 @@ tunisovereign_ds2_starter_template/
    ```
    *Sample Output:*
    ```text
-   ML Anomaly Evaluation Metrics: {'samples': 500, 'injected_anomalies': 40, 'detected_anomalies': 40, 'precision': 0.875, 'recall': 0.875, 'f1_score': 0.875}
+   ML Anomaly Evaluation Metrics: {'samples': 500, 'injected_anomalies': 40, 'detected_anomalies': 44, 'precision': 0.9091, 'recall': 1.0, 'f1_score': 0.9524, 'isolation_forest': {'detected_anomalies': 40, 'precision': 1.0, 'recall': 1.0, 'f1_score': 1.0}, 'rolling_z_score': {'detected_anomalies': 34, 'precision': 0.8824, 'recall': 0.75, 'f1_score': 0.8108}, 'combined': {'detected_anomalies': 44, 'precision': 0.9091, 'recall': 1.0, 'f1_score': 0.9524}, 'rolling_window': 24, 'z_score_threshold': 3.0}
    ```
 
 5. **Execute the End-to-End Stateful `LangGraph` Agent + `FastMCP` + ZK Blockchain Settlement Loop:**
