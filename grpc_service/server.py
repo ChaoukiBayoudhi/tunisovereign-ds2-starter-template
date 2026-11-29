@@ -1,15 +1,26 @@
 import os
 import sys
 from concurrent import futures
+from pathlib import Path
 
 import grpc
+import django
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
+BACKEND_ROOT = REPOSITORY_ROOT / "backend"
+sys.path.insert(0, str(REPOSITORY_ROOT))
+sys.path.insert(0, str(BACKEND_ROOT))
+
+os.environ.setdefault("DJANGO_SETTINGS_MODULE", "tunisovereign_config.settings")
+django.setup()
 
 import tunisovereign_pb2 as pb2
 import tunisovereign_pb2_grpc as pb2_grpc
 
 from agent.langgraph_agent import run_sovereign_agent_loop
+from tunisovereign_core.models import ResourceNodePlot, TelemetryReading
 
 
 class TelemetryIngestServicer(pb2_grpc.TelemetryIngestServiceServicer):
@@ -20,6 +31,36 @@ class TelemetryIngestServicer(pb2_grpc.TelemetryIngestServiceServicer):
         thread_id = ""
 
         for packet in request_iterator:
+            node = ResourceNodePlot.objects.filter(node_code=packet.node_code).first()
+            if node is None:
+                context.abort(
+                    grpc.StatusCode.NOT_FOUND,
+                    f"Unknown telemetry node: {packet.node_code}",
+                )
+
+            if packet.metric_type not in TelemetryReading.MetricType.values:
+                context.abort(
+                    grpc.StatusCode.INVALID_ARGUMENT,
+                    f"Unsupported metric type: {packet.metric_type}",
+                )
+
+            timestamp = parse_datetime(packet.iso_timestamp) if packet.iso_timestamp else None
+            if timestamp is None:
+                context.abort(
+                    grpc.StatusCode.INVALID_ARGUMENT,
+                    "iso_timestamp must be a valid ISO-8601 datetime",
+                )
+            if timezone.is_naive(timestamp):
+                timestamp = timezone.make_aware(timestamp, timezone=timezone.get_current_timezone())
+
+            TelemetryReading.objects.create(
+                node=node,
+                timestamp=timestamp,
+                metric_type=packet.metric_type,
+                value=packet.value,
+                ingestion_protocol="gRPC",
+            )
+
             accepted += 1
 
             if packet.metric_type == "MOISTURE" and packet.value < 35.0:

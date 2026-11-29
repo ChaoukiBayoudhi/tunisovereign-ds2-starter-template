@@ -1,7 +1,30 @@
 # gRPC + GraphQL (démo) : travail de P2
 
-Prototype indépendant de Django et de la base de données. Les données sont fictives.
-La branche est `feature/graphql-grpc`.
+`server_demo.py` et `graphql_demo/` sont des prototypes autonomes avec données
+fictives. `server.py` est relié aux modèles Django et enregistre les mesures
+gRPC dans PostgreSQL.
+
+## Service gRPC connecté à Django et PostgreSQL
+
+Depuis la racine du projet, avec l'environnement virtuel activé :
+
+```powershell
+docker compose up -d db redis
+python backend/manage.py migrate
+python backend/manage.py seed_demo_telemetry
+python grpc_service/server.py
+```
+
+La commande de préparation crée le coopérateur et le nœud `NODE-001` attendus
+par `grpc_service/client_test.py`. Les mesures dont le nœud n'existe pas ou
+dont le type ou l'horodatage est invalide sont rejetées. Les alertes d'humidité
+critique déclenchent aussi l'agent et nécessitent le service Anvil.
+
+Pour vérifier la persistance et les rejets gRPC depuis le dossier `backend` :
+
+```powershell
+python -m pytest -q tunisovereign_core/tests/test_grpc_ingestion.py
+```
 
 ## Prérequis
 
@@ -47,9 +70,10 @@ et une ligne `Audit demande ...`.
 | `StreamTelemetry` | client-streaming | `TelemetryPacket` (plusieurs) | `IngestAck` |
 | `TriggerUrgentAudit` | unaire | `AuditRequest` | `AuditResponse` |
 
-Note : `grpc_service/server.py` est le serveur d'origine. Il n'est pas encore
-relié au service gRPC et dépend de l'agent LangGraph (P4). `server_demo.py` sert
-uniquement à tester la communication.
+`server_demo.py` teste uniquement la communication gRPC. Le serveur intégré
+`server.py` utilise Django et PostgreSQL; il déclenche aussi l'agent LangGraph
+lorsqu'une mesure critique est reçue. Redis est configuré pour le cache Django
+et la couche Channels dans les settings du projet.
 
 ## 2. GraphQL (démo avec données fictives)
 
@@ -109,4 +133,3 @@ n'a pas été modifié.
 - Identifiant du capteur : texte (`node_code`) partout, ou entier ?
 - Une valeur par paquet (format actuel du `.proto`) ou plusieurs mesures ensemble ?
 - Comment signaler une mesure manquante ?
-- Comment brancher l'agent de P4 dans `server.py` ?
