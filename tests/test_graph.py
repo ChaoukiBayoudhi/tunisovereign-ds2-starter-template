@@ -1,26 +1,35 @@
-"""Graph routing tests (no network: the LLM planner is replaced by a fake)."""
+"""Graph routing tests (no network, no database: LLM planner and recorder are faked)."""
 import pytest
 from langgraph.types import Command
 
 from agent import graph as graph_module
 from agent.graph import build_graph, route_after_human, route_after_policy
+from agent.recorder import build_record
 
 
 def fake_react_plan(gtin, from_gov, qty):
     """Fake LLM: proposes exactly the quantity it is asked for."""
-    return {"gtin": gtin, "from_gov": from_gov, "to_gov": "Tataouine",
-            "qty": qty, "rationale": "fake", "source": "llm"}
+    return {"gtin": gtin, "from_gov": from_gov, "to_gov": "Tataouine", "qty": qty,
+            "rationale": "fake", "source": "llm", "tools_used": ["query_national_stock"]}
 
 
 def stubborn_react_plan(gtin, from_gov, qty):
     """Fake LLM that always proposes an impossible quantity."""
-    return {"gtin": gtin, "from_gov": from_gov, "to_gov": "Tataouine",
-            "qty": 99999, "rationale": "fake", "source": "llm"}
+    return {"gtin": gtin, "from_gov": from_gov, "to_gov": "Tataouine", "qty": 99999,
+            "rationale": "fake", "source": "llm", "tools_used": []}
 
 
 @pytest.fixture(autouse=True)
 def use_fake_llm(monkeypatch):
     monkeypatch.setattr(graph_module, "react_plan", fake_react_plan)
+
+
+@pytest.fixture(autouse=True)
+def fake_db(monkeypatch):
+    """Replace the database writer: collects the final states instead."""
+    saved = []
+    monkeypatch.setattr(graph_module, "save_execution", lambda state: saved.append(dict(state)))
+    return saved
 
 
 def cfg(thread_id: str) -> dict:
@@ -90,3 +99,28 @@ def test_route_after_policy():
 def test_route_after_human():
     assert route_after_human({"human_approved": True}) == "zk_prover"
     assert route_after_human({"human_approved": False}) == "alert_auditor"
+
+
+def test_finished_run_is_recorded_once_with_its_trace(fake_db):
+    run("t-record", {"qty": 9000})
+    assert len(fake_db) == 1
+    trace = fake_db[0]["trace"]
+    assert trace.count("replan") == 1         # the loop is visible in the trace
+    assert trace[0] == "intake" and "web3_execute" in trace
+    assert fake_db[0]["tools_invoked"] == ["query_national_stock"] * 2   # one per planner pass
+
+
+def test_build_record_success_and_escalation():
+    ok = build_record({
+        "thread_id": "t", "trigger_source": "ANOMALY", "intent": {"qty": 3000},
+        "plan": {"gtin": "06191234567890", "from_gov": "Tunis", "to_gov": "Tataouine",
+                 "approved": 3000, "source": "llm"},
+        "tools_invoked": ["query_national_stock"], "trace": ["intake", "planner"],
+        "tx_hash": "0x" + "ab" * 32, "step_count": 1, "errors": []})
+    assert ok["confidence_score"] == 0.8      # 0.9 (LLM) - 0.1 (one replan)
+    assert ok["mcp_tools_invoked"] == ["query_national_stock"]
+    assert "Anchored" in ok["final_recommendation"]
+
+    failed = build_record({"thread_id": "t", "errors": ["Escalated to auditor after max replans"]})
+    assert failed["confidence_score"] == 0.0
+    assert failed["final_recommendation"].startswith("No transfer executed")

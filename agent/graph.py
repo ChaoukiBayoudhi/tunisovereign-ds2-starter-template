@@ -1,14 +1,15 @@
-"""PharmaSovereign LangGraph agent (LLM planner, policy gate, human approval, checkpointing)."""
+"""PharmaSovereign LangGraph agent (LLM planner, policy gate, human approval, checkpointing, DB trace)."""
 import logging
 import uuid
 from contextlib import ExitStack
-from typing import Literal
+from typing import Callable, Literal
 
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
 from agent.llm import react_plan
+from agent.recorder import save_execution
 from agent.state import AgentState
 
 logger = logging.getLogger(__name__)
@@ -43,7 +44,8 @@ def planner(state: AgentState) -> dict:
     """The LLM proposes a transfer plan (ReAct over the MCP tools)."""
     intent = state["intent"]
     proposal = react_plan(intent["gtin"], intent["from_gov"], intent["qty"])
-    return {"plan": proposal}
+    return {"plan": proposal,
+            "tools_invoked": state.get("tools_invoked", []) + proposal.get("tools_used", [])}
 
 
 def policy_gate(state: AgentState) -> dict:
@@ -90,6 +92,12 @@ def web3_execute(state: AgentState) -> dict:
     return {"tx_hash": "0x" + uuid.uuid4().hex.ljust(64, "0")}
 
 
+def record(state: AgentState) -> dict:
+    """Save the finished run in AgentLoopExecution (never crashes the agent)."""
+    save_execution(state)
+    return {}
+
+
 def route_after_policy(state: AgentState) -> Literal["human_approval", "replan", "alert_auditor"]:
     """Conditional edge: where to go after the Policy_Gate."""
     if state.get("policy_ok"):
@@ -104,14 +112,24 @@ def route_after_human(state: AgentState) -> Literal["zk_prover", "alert_auditor"
     return "zk_prover" if state.get("human_approved") else "alert_auditor"
 
 
+def traced(name: str, fn: Callable[[AgentState], dict]) -> Callable[[AgentState], dict]:
+    """Wrap a node so that every execution is appended to state['trace']."""
+    def wrapper(state: AgentState) -> dict:
+        update = dict(fn(state))
+        update["trace"] = state.get("trace", []) + [name]
+        return update
+    return wrapper
+
+
 def build_graph(checkpointer=None):
     builder = StateGraph(AgentState)
     for name, fn in [("intake", intake), ("mcp_context", mcp_context),
                      ("ml_verify", ml_verify), ("planner", planner),
                      ("policy_gate", policy_gate), ("replan", replan),
                      ("human_approval", human_approval), ("alert_auditor", alert_auditor),
-                     ("zk_prover", zk_prover), ("web3_execute", web3_execute)]:
-        builder.add_node(name, fn)
+                     ("zk_prover", zk_prover), ("web3_execute", web3_execute),
+                     ("record", record)]:
+        builder.add_node(name, traced(name, fn))
 
     builder.add_edge(START, "intake")
     builder.add_edge("intake", "mcp_context")
@@ -122,8 +140,9 @@ def build_graph(checkpointer=None):
     builder.add_edge("replan", "planner")              # the cycle
     builder.add_conditional_edges("human_approval", route_after_human)
     builder.add_edge("zk_prover", "web3_execute")
-    builder.add_edge("web3_execute", END)
-    builder.add_edge("alert_auditor", END)
+    builder.add_edge("web3_execute", "record")
+    builder.add_edge("alert_auditor", "record")
+    builder.add_edge("record", END)
     return builder.compile(checkpointer=checkpointer or MemorySaver())
 
 
@@ -167,3 +186,4 @@ if __name__ == "__main__":
     print("policy_ok:", result["policy_ok"], "| replans:", result["step_count"])
     print("plan:", result.get("plan"))
     print("tx_hash:", result.get("tx_hash"))
+    print("trace:", result.get("trace"))

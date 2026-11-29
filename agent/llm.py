@@ -59,11 +59,13 @@ def _fallback_plan(gtin: str, from_gov: str, qty: int) -> dict:
     plan = mcp_tools.plan_emergency_rebalancing(gtin, from_gov, qty)
     return {"gtin": gtin, "from_gov": from_gov, "to_gov": plan.get("to_gov", ""),
             "qty": int(plan.get("approved", 0)),
-            "rationale": "Deterministic fallback (LLM unavailable)", "source": "fallback"}
+            "rationale": "Deterministic fallback (LLM unavailable)", "source": "fallback",
+            "tools_used": ["plan_emergency_rebalancing"]}
 
 
 def react_plan(gtin: str, from_gov: str, qty: int) -> dict:
     """Run the ReAct loop. Always returns a plan, never raises."""
+    tools_used: list[str] = []
     try:
         llm = get_llm().bind_tools(list(TOOLS.values()))
         messages = [SystemMessage(content=SYSTEM_PROMPT),
@@ -77,13 +79,14 @@ def react_plan(gtin: str, from_gov: str, qty: int) -> dict:
                 break
             for call in ai.tool_calls:     # Act: run each requested tool
                 logger.info("ReAct step %d: tool %s %s", step, call["name"], call["args"])
+                tools_used.append(call["name"])
                 result = TOOLS[call["name"]].invoke(call["args"])
                 messages.append(ToolMessage(content=json.dumps(result),
                                             tool_call_id=call["id"]))
         text = ai.content if isinstance(ai.content, str) else str(ai.content)
         start, end = text.find("{"), text.rfind("}")
         plan = RebalancePlan.model_validate_json(text[start:end + 1])
-        return {**plan.model_dump(), "source": "llm"}
+        return {**plan.model_dump(), "source": "llm", "tools_used": tools_used}
     except Exception:  # frontier: LLM / network / invalid JSON
         logger.exception("LLM planning failed, using fallback")
         return _fallback_plan(gtin, from_gov, qty)

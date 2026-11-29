@@ -16,3 +16,5 @@ class AgentState(TypedDict, total=False):
     errors: list[str]
     step_count: int         # counts replan loops (max 3)
     human_approved: bool    # decision of the human auditor (CRITICAL cases)
+    tools_invoked: list[str]  # MCP tools called by the LLM (for AgentLoopExecution)
+    trace: list[str]          # names of the graph steps executed, in order
