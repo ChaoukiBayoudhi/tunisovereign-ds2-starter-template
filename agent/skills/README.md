@@ -33,10 +33,12 @@ From the repository root:
 
 ```bash
 python -m pip install -r requirements-dev.txt
-python -m pytest -v agent/skills/tests/
+python -m pytest -c /dev/null -v agent/skills/tests/
 ```
 
-The suite contains focused unit tests for the three skills and a LangGraph integration test. The integration test uses deterministic fake MCP and Web3 responses: it verifies the skill contracts and their flow through the compiled graph without requiring a running MCP server or Anvil node.
+The focused suite contains unit tests for the three skills and LangGraph integration tests for both successful settlement and policy rejection after one correction. Integration tests use deterministic fake MCP and Web3 responses; they verify the skill contracts and graph flow without requiring a live MCP server or Anvil node.
+
+The `-c /dev/null` option intentionally bypasses the repository-wide `pytest.ini`, which configures Django for the full project suite. These focused skill tests do not require Django.
 
 The GitHub Actions workflow at `.github/workflows/skills-tests.yml` runs the suite on the Member 3 branch and relevant pull requests.
 
