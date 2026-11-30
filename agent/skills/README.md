@@ -12,7 +12,7 @@ Converts a Tunisian Darja / Arabizi / French request into a structured intent:
 - requested units;
 - a short raw-text excerpt.
 
-The current implementation uses a small deterministic keyword/rule set. It is a baseline parser, not a trained NLP model.
+The current implementation uses a small deterministic keyword/rule set. It is a baseline parser, not a trained NLP model. Keyword matching uses token boundaries to avoid matching urgent words inside unrelated words.
 
 ### 2. TelemetryAnomalySkill
 
@@ -27,16 +27,18 @@ It returns an anomaly flag, severity, heuristic score, and diagnosis. The score 
 
 Creates deterministic SHA-256 commitment and transaction-reference hashes after validating quota bounds. This is a project simulation/helper, **not a cryptographic zero-knowledge proof and not an on-chain transaction**. The actual Web3/contract interaction is handled separately by the workflow's contract client.
 
-## Run unit tests
+## Run tests
 
 From the repository root:
 
 ```bash
 python -m pip install -r requirements-dev.txt
-python -m pytest -v agent/skills/tests/test_tunisovereign_skills.py
+python -m pytest -v agent/skills/tests/
 ```
 
-The GitHub Actions workflow at `.github/workflows/skills-tests.yml` runs this focused test suite on the Member 3 branch and relevant pull requests.
+The suite contains focused unit tests for the three skills and a LangGraph integration test. The integration test uses deterministic fake MCP and Web3 responses: it verifies the skill contracts and their flow through the compiled graph without requiring a running MCP server or Anvil node.
+
+The GitHub Actions workflow at `.github/workflows/skills-tests.yml` runs the suite on the Member 3 branch and relevant pull requests.
 
 ## Compatibility
 
