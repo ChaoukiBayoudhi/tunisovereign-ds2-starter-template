@@ -96,7 +96,7 @@ def policy_self_correction_gate(state: SovereignAgentState) -> Dict[str, Any]:
     if not report["is_compliant"] and attempts < 1:
         # Reduce the requested amount to the policy maximum, then re-run Node 3.
         intent = dict(state["parsed_intent"])
-        intent["requested_units"] = report["max_quota_units"]
+        intent["requested_units"] = report["max_daily_quota"]
         updates.update(
             {
                 "parsed_intent": intent,
