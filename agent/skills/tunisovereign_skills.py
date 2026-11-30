@@ -1,5 +1,6 @@
 import hashlib
 import math
+import re
 from dataclasses import dataclass
 
 
@@ -19,7 +20,10 @@ class DarjaDialectParserSkill:
         urgent_keywords = (
             "atchan", "habtet", "fuit", "aks", "urgent", "chah", "maach"
         )
-        urgent = any(word in text_lower for word in urgent_keywords)
+        urgent = any(
+            re.search(rf"(?<![a-z]){re.escape(word)}(?![a-z])", text_lower)
+            for word in urgent_keywords
+        )
 
         governorate = default_gov.strip()
         supported_governorates = (
@@ -27,7 +31,7 @@ class DarjaDialectParserSkill:
             "tozeur", "sfax", "beja",
         )
         for name in supported_governorates:
-            if name in text_lower:
+            if re.search(rf"(?<![a-z]){re.escape(name)}(?![a-z])", text_lower):
                 governorate = name.title().replace(" ", "_")
                 break
 
@@ -81,14 +85,15 @@ class TelemetryAnomalySkill:
             else "LOW"
         )
 
-        # Transparent heuristic score, not a calibrated probability.
-        # Each signal starts increasing only after its alert threshold.
-        moisture_signal = max(0.0, (45.0 - moisture_pct) / 30.0)
-        temperature_signal = max(0.0, (temp_c - 30.0) / 25.0)
+        # Heuristic severity signal, not a calibrated probability.
+        moisture_signal = max(0.0, (35.0 - moisture_pct) / 35.0)
+        temperature_signal = max(0.0, (temp_c - 35.0) / 25.0)
         flow_signal = max(0.0, (flow_l_min - 175.0) / 50.0)
+        raw_signal = max(
+            moisture_signal, temperature_signal, flow_signal
+        )
         score = round(
-            min(0.99, max(0.05, moisture_signal,
-                          temperature_signal, flow_signal)),
+            min(0.99, 0.05 + raw_signal) if is_anomaly else 0.05,
             3,
         )
 
