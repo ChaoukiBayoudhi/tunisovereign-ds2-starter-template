@@ -27,6 +27,12 @@ def test_darja_parser_detects_urgent_request_and_governorate():
     assert result["requested_units"] == 3200.0
 
 
+def test_darja_parser_does_not_match_urgent_keyword_inside_another_word():
+    result = DarjaDialectParserSkill().execute("The word aksomething is not urgent")
+
+    assert result["intent_type"] == "ROUTINE_STATUS_QUERY"
+
+
 def test_darja_parser_limits_raw_excerpt_to_120_characters():
     result = DarjaDialectParserSkill().execute("x" * 150)
 
@@ -46,7 +52,7 @@ def test_telemetry_skill_classifies_normal_measurement():
     assert result["is_anomaly"] is False
     assert result["severity"] == "LOW"
     assert result["diagnosis"] == "Normal operating envelope"
-    assert 0.05 <= result["anomaly_confidence"] <= 0.99
+    assert result["anomaly_confidence"] == 0.05
 
 
 @pytest.mark.parametrize(
