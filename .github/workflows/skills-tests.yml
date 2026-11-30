@@ -25,5 +25,5 @@ jobs:
       - name: Install test dependencies
         run: python -m pip install -r requirements-dev.txt
 
-      - name: Run Member 3 skill unit tests
-        run: python -m pytest -v agent/skills/tests/test_tunisovereign_skills.py
+      - name: Run Member 3 unit and LangGraph integration tests
+        run: python -m pytest -v agent/skills/tests/
