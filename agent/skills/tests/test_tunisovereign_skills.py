@@ -28,7 +28,9 @@ def test_darja_parser_detects_urgent_request_and_governorate():
 
 
 def test_darja_parser_does_not_match_urgent_keyword_inside_another_word():
-    result = DarjaDialectParserSkill().execute("The word aksomething is not urgent")
+    result = DarjaDialectParserSkill().execute(
+        "The word aksomething is not a water emergency"
+    )
 
     assert result["intent_type"] == "ROUTINE_STATUS_QUERY"
 
@@ -159,3 +161,18 @@ def test_zk_skill_rejects_invalid_quota(approved_units, max_quota):
             max_quota=max_quota,
             thread_id="ds2-test-002",
         )
+
+
+def test_zk_skill_rejects_non_finite_and_boolean_quota_values():
+    skill = ZKContractSettlementSkill()
+    common = {
+        "node_code": "KAS-SBEITLA-PLOT-04",
+        "governorate": "Kasserine",
+        "max_quota": 4200.0,
+        "thread_id": "ds2-test-003",
+    }
+
+    with pytest.raises(TypeError):
+        skill.execute(**common, approved_units=True)
+    with pytest.raises(ValueError):
+        skill.execute(**common, approved_units=float("nan"))
