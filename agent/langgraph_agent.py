@@ -16,10 +16,7 @@ from agent.skills.tunisovereign_skills import (
     ZKContractSettlementSkill,
 )
 from contracts.web3_zk_client import anchor_commitment_on_anvil
-from mcp_server.tunisovereign_mcp import (
-    calculate_sovereign_quota_allocation,
-    validate_sovereign_quota_compliance,
-)
+from mcp_server.mcp_client import call_mcp_tool
 
 
 class SovereignAgentState(TypedDict, total=False):
@@ -40,6 +37,7 @@ class SovereignAgentState(TypedDict, total=False):
     final_explanation: str
     policy_correction_count: int
     policy_correction_applied: bool
+    policy_recalculation_pending: bool
 
 
 def parse_darja_request(state: SovereignAgentState) -> Dict[str, Any]:
@@ -64,37 +62,44 @@ def detect_telemetry_anomaly(state: SovereignAgentState) -> Dict[str, Any]:
 
 
 def calculate_mcp_allocation(state: SovereignAgentState) -> Dict[str, Any]:
-    """Node 3: request a quota-bounded allocation from the MCP domain tool."""
+    """Node 3: call the allocation tool through the MCP protocol."""
     intent = state["parsed_intent"]
-    allocation = calculate_sovereign_quota_allocation(
-        governorate=intent["governorate"],
-        current_metric_value=state["moisture_pct"],
-        ambient_temp_c=state["temp_c"],
-        requested_units=intent["requested_units"],
+    allocation = call_mcp_tool(
+        "calculate_sovereign_quota_allocation",
+        {
+            "governorate": intent["governorate"],
+            "current_metric_value": state["moisture_pct"],
+            "ambient_temp_c": state["temp_c"],
+            "requested_units": intent["requested_units"],
+        },
     )
     return {
         "mcp_allocation": allocation,
         "skills_trace": state.get("skills_trace", [])
-        + ["FastMCP::calculate_sovereign_quota_allocation"],
+        + ["MCP::calculate_sovereign_quota_allocation"],
     }
 
 
 def policy_self_correction_gate(state: SovereignAgentState) -> Dict[str, Any]:
-    """Node 4: validate policy compliance and correct once if necessary."""
+    """Node 4: call the MCP policy tool and permit one correction cycle."""
     allocation = state["mcp_allocation"]
-    report = validate_sovereign_quota_compliance(
-        governorate=allocation["governorate"],
-        approved_units=allocation["recommended_units"],
+    report = call_mcp_tool(
+        "validate_sovereign_quota_compliance",
+        {
+            "governorate": allocation["governorate"],
+            "approved_units": allocation["recommended_units"],
+        },
     )
     attempts = state.get("policy_correction_count", 0)
     updates: Dict[str, Any] = {
         "policy_report": report,
+        "policy_recalculation_pending": False,
         "skills_trace": state.get("skills_trace", [])
-        + ["FastMCP::validate_sovereign_quota_compliance"],
+        + ["MCP::validate_sovereign_quota_compliance"],
     }
 
     if not report["is_compliant"] and attempts < 1:
-        # Reduce the requested amount to the policy maximum, then re-run Node 3.
+        # Correct the requested amount, then return to the MCP allocation node.
         intent = dict(state["parsed_intent"])
         intent["requested_units"] = report["max_daily_quota"]
         updates.update(
@@ -102,6 +107,7 @@ def policy_self_correction_gate(state: SovereignAgentState) -> Dict[str, Any]:
                 "parsed_intent": intent,
                 "policy_correction_count": attempts + 1,
                 "policy_correction_applied": True,
+                "policy_recalculation_pending": True,
             }
         )
     return updates
@@ -110,10 +116,10 @@ def policy_self_correction_gate(state: SovereignAgentState) -> Dict[str, Any]:
 def route_after_policy_gate(
     state: SovereignAgentState,
 ) -> Literal["recalculate", "settle", "reject"]:
-    report = state["policy_report"]
-    if report["is_compliant"]:
+    """Choose settlement, one recalculation, or rejection."""
+    if state["policy_report"]["is_compliant"]:
         return "settle"
-    if state.get("policy_correction_count", 0) < 1:
+    if state.get("policy_recalculation_pending", False):
         return "recalculate"
     return "reject"
 
@@ -125,7 +131,6 @@ def settle_with_zk_commitment(state: SovereignAgentState) -> Dict[str, Any]:
     approved_units = allocation["recommended_units"]
     max_quota = allocation["max_daily_quota"]
 
-    # Keep the domain skill's range guard before creating the Web3 commitment.
     skill = ZKContractSettlementSkill()
     skill_receipt = skill.execute(
         node_code=state["node_code"],
@@ -161,7 +166,8 @@ def settle_with_zk_commitment(state: SovereignAgentState) -> Dict[str, Any]:
     return {
         "zk_receipt": receipt,
         "final_explanation": explanation,
-        "skills_trace": state.get("skills_trace", []) + [skill.skill_name, "Web3.py::anchor_commitment_on_anvil"],
+        "skills_trace": state.get("skills_trace", [])
+        + [skill.skill_name, "Web3.py::anchor_commitment_on_anvil"],
     }
 
 
@@ -219,6 +225,7 @@ def run_sovereign_agent_loop(
     state["skills_trace"] = []
     state["policy_correction_count"] = 0
     state["policy_correction_applied"] = False
+    state["policy_recalculation_pending"] = False
     return sovereign_agent.invoke(state)
 
 
