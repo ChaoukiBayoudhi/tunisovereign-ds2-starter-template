@@ -1,26 +1,44 @@
 import hashlib
-import json
+import math
 from dataclasses import dataclass
 
 
 @dataclass
 class DarjaDialectParserSkill:
-    '''Skill 1: Parses Tunisian Darja (Arabic/Arabizi/French mix) voice transcripts or SMS into structured intents.'''
+    """Parse Tunisian Darja / Arabizi / French requests into a structured intent."""
+
     skill_name: str = "DarjaDialectParserSkill"
 
     def execute(self, raw_darja_text: str, default_gov: str = "Kasserine") -> dict:
-        text_lower = raw_darja_text.lower()
-        urgent = any(w in text_lower for w in ["atchan", "habtet", "fuit", "aks", "urgent", "chah", "maach"])
-        gov = default_gov
-        for g in ["kasserine", "sidi bouzid", "gafsa", "kairouan", "tozeur", "sfax", "beja"]:
-            if g in text_lower:
-                gov = g.title().replace(" ", "_")
+        if not isinstance(raw_darja_text, str):
+            raise TypeError("raw_darja_text must be a string")
+        if not isinstance(default_gov, str) or not default_gov.strip():
+            raise ValueError("default_gov must be a non-empty string")
+
+        text_lower = raw_darja_text.casefold()
+        urgent_keywords = (
+            "atchan", "habtet", "fuit", "aks", "urgent", "chah", "maach"
+        )
+        urgent = any(word in text_lower for word in urgent_keywords)
+
+        governorate = default_gov.strip()
+        supported_governorates = (
+            "kasserine", "sidi bouzid", "gafsa", "kairouan",
+            "tozeur", "sfax", "beja",
+        )
+        for name in supported_governorates:
+            if name in text_lower:
+                governorate = name.title().replace(" ", "_")
                 break
+
         return {
             "skill": self.skill_name,
             "detected_dialect": "ar-TN (Tunisian Darja)",
-            "governorate": gov,
-            "intent_type": "URGENT_QUOTA_AND_ANOMALY_CHECK" if urgent else "ROUTINE_STATUS_QUERY",
+            "governorate": governorate,
+            "intent_type": (
+                "URGENT_QUOTA_AND_ANOMALY_CHECK"
+                if urgent else "ROUTINE_STATUS_QUERY"
+            ),
             "requested_units": 3200.0 if urgent else 1800.0,
             "raw_excerpt": raw_darja_text[:120],
         }
@@ -28,33 +46,125 @@ class DarjaDialectParserSkill:
 
 @dataclass
 class TelemetryAnomalySkill:
-    '''Skill 2: Evaluates incoming sensor/dispensation telemetry using IsolationForest & Z-Score rules.'''
+    """Apply the project's initial rule-based telemetry anomaly checks."""
+
     skill_name: str = "TelemetryAnomalySkill"
 
-    def execute(self, moisture_pct: float, temp_c: float, flow_l_min: float) -> dict:
-        is_anomaly = moisture_pct < 35.0 or temp_c > 35.0 or flow_l_min > 175.0
-        severity = "CRITICAL" if (moisture_pct < 30.0 or flow_l_min > 190.0) else ("MEDIUM" if is_anomaly else "LOW")
-        score = round(max(0.05, min(0.99, (45.0 - moisture_pct) / 30.0 + max(0.0, temp_c - 30.0) / 25.0)), 3)
+    def execute(
+        self, moisture_pct: float, temp_c: float, flow_l_min: float
+    ) -> dict:
+        values = {
+            "moisture_pct": moisture_pct,
+            "temp_c": temp_c,
+            "flow_l_min": flow_l_min,
+        }
+        for name, value in values.items():
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise TypeError(f"{name} must be a number")
+            if not math.isfinite(value):
+                raise ValueError(f"{name} must be finite")
+
+        if not 0.0 <= moisture_pct <= 100.0:
+            raise ValueError("moisture_pct must be between 0 and 100")
+        if flow_l_min < 0.0:
+            raise ValueError("flow_l_min must be non-negative")
+
+        low_moisture = moisture_pct < 35.0
+        high_temperature = temp_c > 35.0
+        high_flow = flow_l_min > 175.0
+        is_anomaly = low_moisture or high_temperature or high_flow
+
+        critical = moisture_pct < 30.0 or flow_l_min > 190.0
+        severity = (
+            "CRITICAL" if critical
+            else "MEDIUM" if is_anomaly
+            else "LOW"
+        )
+
+        # This is a transparent heuristic score, not a calibrated probability.
+        moisture_signal = max(0.0, (45.0 - moisture_pct) / 30.0)
+        temperature_signal = max(0.0, (temp_c - 30.0) / 25.0)
+        flow_signal = max(0.0, (flow_l_min - 175.0) / 100.0)
+        score = round(
+            min(0.99, max(0.05, moisture_signal,
+                          temperature_signal, flow_signal)),
+            3,
+        )
+
+        causes = []
+        if low_moisture:
+            causes.append("low soil moisture")
+        if high_temperature:
+            causes.append("high temperature")
+        if high_flow:
+            causes.append("abnormally high water flow")
+
+        diagnosis = (
+            "Detected: " + ", ".join(causes)
+            if causes else "Normal operating envelope"
+        )
+
         return {
             "skill": self.skill_name,
             "is_anomaly": is_anomaly,
             "severity": severity,
             "anomaly_confidence": score,
-            "diagnosis": "Sudden moisture drop + thermal stress detected" if is_anomaly else "Normal operating envelope",
+            "diagnosis": diagnosis,
         }
 
 
 @dataclass
 class ZKContractSettlementSkill:
-    '''Skill 3: Generates a privacy-preserving ZK salted commitment hash and anchors it on-chain.'''
+    """Create a deterministic salted SHA-256 quota commitment for the workflow."""
+
     skill_name: str = "ZKContractSettlementSkill"
 
-    def execute(self, node_code: str, governorate: str, approved_units: float, max_quota: float, thread_id: str) -> dict:
-        assert approved_units <= max_quota, "Cannot generate valid ZK range commitment when approved_units > max_quota"
-        private_witness = f"{node_code}|{approved_units:.2f}|{max_quota:.2f}|tunisovereign-zk-salt-2026"
-        commitment_hash = "0x" + hashlib.sha256(private_witness.encode("utf-8")).hexdigest()
+    def execute(
+        self,
+        node_code: str,
+        governorate: str,
+        approved_units: float,
+        max_quota: float,
+        thread_id: str,
+    ) -> dict:
+        for name, value in (
+            ("approved_units", approved_units),
+            ("max_quota", max_quota),
+        ):
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise TypeError(f"{name} must be a number")
+            if not math.isfinite(value):
+                raise ValueError(f"{name} must be finite")
+
+        if not isinstance(node_code, str) or not node_code.strip():
+            raise ValueError("node_code must be a non-empty string")
+        if not isinstance(governorate, str) or not governorate.strip():
+            raise ValueError("governorate must be a non-empty string")
+        if not isinstance(thread_id, str) or not thread_id.strip():
+            raise ValueError("thread_id must be a non-empty string")
+        if approved_units < 0:
+            raise ValueError("approved_units must be non-negative")
+        if max_quota <= 0:
+            raise ValueError("max_quota must be greater than zero")
+        if approved_units > max_quota:
+            raise ValueError(
+                "Cannot create a compliant commitment when "
+                "approved_units exceeds max_quota"
+            )
+
+        # Project simulation salt: this is a commitment hash, not a ZK proof.
+        private_witness = (
+            f"{node_code}|{approved_units:.2f}|{max_quota:.2f}"
+            "|tunisovereign-zk-salt-2026"
+        )
+        commitment_hash = (
+            "0x" + hashlib.sha256(private_witness.encode("utf-8")).hexdigest()
+        )
         tx_payload = f"{commitment_hash}|{governorate}|{thread_id}"
-        simulated_tx_hash = "0x" + hashlib.sha256(tx_payload.encode("utf-8")).hexdigest()
+        simulated_tx_hash = (
+            "0x" + hashlib.sha256(tx_payload.encode("utf-8")).hexdigest()
+        )
+
         return {
             "skill": self.skill_name,
             "zk_commitment_hash": commitment_hash,
