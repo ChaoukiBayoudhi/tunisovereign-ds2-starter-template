@@ -1,3 +1,4 @@
 # Development and unit-test dependencies
 pytest>=8.0
 pytest-django>=4.8
+langgraph>=0.2.35
