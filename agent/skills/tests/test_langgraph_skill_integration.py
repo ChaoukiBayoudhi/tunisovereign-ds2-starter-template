@@ -1,0 +1,121 @@
+"""Integration checks for Member 3 skills in the compiled LangGraph workflow.
+
+MCP and Web3 are replaced with deterministic fakes. These tests validate the
+workflow/skill contracts without requiring a live MCP server or Anvil node.
+"""
+
+import importlib
+import sys
+import types
+
+import pytest
+
+
+@pytest.fixture
+def workflow_module(monkeypatch):
+    contract_module = types.ModuleType("contracts.web3_zk_client")
+
+    def fake_anchor_commitment_on_anvil(**kwargs):
+        return {
+            "zk_commitment_hash": "0x" + "a" * 64,
+            "tx_hash": "0x" + "b" * 64,
+            "block_number": 1024,
+            "network": "Foundry-Anvil-Local (Mock)",
+            "public_inputs": {
+                "governorate": kwargs["governorate"],
+                "approved_units": kwargs["approved_units"],
+                "max_quota": kwargs["max_quota"],
+                "range_proof_valid": kwargs["approved_units"] <= kwargs["max_quota"],
+            },
+        }
+
+    contract_module.anchor_commitment_on_anvil = fake_anchor_commitment_on_anvil
+
+    mcp_module = types.ModuleType("mcp_server.mcp_client")
+
+    def fake_call_mcp_tool(tool_name, arguments):
+        if tool_name == "calculate_sovereign_quota_allocation":
+            return {
+                "governorate": arguments["governorate"],
+                "recommended_units": min(arguments["requested_units"], 4200.0),
+                "max_daily_quota": 4200.0,
+            }
+        if tool_name == "validate_sovereign_quota_compliance":
+            return {
+                "is_compliant": True,
+                "status": "COMPLIANT",
+                "max_daily_quota": 4200.0,
+            }
+        raise AssertionError(f"Unexpected MCP tool: {tool_name}")
+
+    mcp_module.call_mcp_tool = fake_call_mcp_tool
+
+    monkeypatch.setitem(sys.modules, "contracts.web3_zk_client", contract_module)
+    monkeypatch.setitem(sys.modules, "mcp_server.mcp_client", mcp_module)
+    sys.modules.pop("agent.langgraph_agent", None)
+
+    return importlib.import_module("agent.langgraph_agent")
+
+
+def test_three_skills_run_through_compiled_langgraph_workflow(workflow_module):
+    initial_state = {
+        "thread_id": "member-3-integration-test",
+        "node_code": "KAS-SBEITLA-PLOT-04",
+        "darja_input": "Nheb naaref etat mta3 el ma fi Kasserine",
+        "moisture_pct": 58.0,
+        "temp_c": 27.0,
+        "flow_l_min": 120.0,
+    }
+
+    result = workflow_module.run_sovereign_agent_loop(initial_state)
+
+    assert result["parsed_intent"]["skill"] == "DarjaDialectParserSkill"
+    assert result["anomaly_report"]["skill"] == "TelemetryAnomalySkill"
+    assert result["zk_receipt"]["skill"] == "ZKContractSettlementSkill"
+    assert result["policy_report"]["is_compliant"] is True
+    assert "DarjaDialectParserSkill" in result["skills_trace"]
+    assert "TelemetryAnomalySkill" in result["skills_trace"]
+    assert "ZKContractSettlementSkill" in result["skills_trace"]
+    assert result["zk_receipt"]["network"] == "Foundry-Anvil-Local (Mock)"
+
+
+def test_langgraph_rejects_allocation_after_one_policy_correction(
+    workflow_module, monkeypatch
+):
+    validation_calls = 0
+
+    def always_reject_policy(tool_name, arguments):
+        nonlocal validation_calls
+        if tool_name == "calculate_sovereign_quota_allocation":
+            return {
+                "governorate": arguments["governorate"],
+                "recommended_units": arguments["requested_units"],
+                "max_daily_quota": 1000.0,
+            }
+        if tool_name == "validate_sovereign_quota_compliance":
+            validation_calls += 1
+            return {
+                "is_compliant": False,
+                "status": "OVER_QUOTA",
+                "max_daily_quota": 1000.0,
+            }
+        raise AssertionError(f"Unexpected MCP tool: {tool_name}")
+
+    monkeypatch.setattr(workflow_module, "call_mcp_tool", always_reject_policy)
+    initial_state = {
+        "thread_id": "member-3-rejection-test",
+        "node_code": "KAS-SBEITLA-PLOT-04",
+        "darja_input": "Nheb naaref etat mta3 el ma fi Kasserine",
+        "moisture_pct": 58.0,
+        "temp_c": 27.0,
+        "flow_l_min": 120.0,
+    }
+
+    result = workflow_module.run_sovereign_agent_loop(initial_state)
+
+    assert validation_calls == 2
+    assert result["policy_correction_count"] == 1
+    assert result["policy_correction_applied"] is True
+    assert result["zk_receipt"] == {}
+    assert "Settlement rejected" in result["final_explanation"]
+    assert "PolicyGate::REJECT" in result["skills_trace"]
