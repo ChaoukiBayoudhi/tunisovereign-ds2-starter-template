@@ -81,10 +81,11 @@ class TelemetryAnomalySkill:
             else "LOW"
         )
 
-        # This is a transparent heuristic score, not a calibrated probability.
+        # Transparent heuristic score, not a calibrated probability.
+        # Each signal starts increasing only after its alert threshold.
         moisture_signal = max(0.0, (45.0 - moisture_pct) / 30.0)
         temperature_signal = max(0.0, (temp_c - 30.0) / 25.0)
-        flow_signal = max(0.0, (flow_l_min - 175.0) / 100.0)
+        flow_signal = max(0.0, (flow_l_min - 175.0) / 50.0)
         score = round(
             min(0.99, max(0.05, moisture_signal,
                           temperature_signal, flow_signal)),
