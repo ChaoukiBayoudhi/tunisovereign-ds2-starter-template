@@ -1,7 +1,7 @@
-"""Focused integration checks for Member 3 skills inside the LangGraph workflow.
+"""Integration checks for Member 3 skills in the compiled LangGraph workflow.
 
-MCP and Web3 are replaced with deterministic fakes: these tests validate the
-workflow/skill contracts without requiring a running MCP server or Anvil node.
+MCP and Web3 are replaced with deterministic fakes. These tests validate the
+workflow/skill contracts without requiring a live MCP server or Anvil node.
 """
 
 import importlib
@@ -77,3 +77,45 @@ def test_three_skills_run_through_compiled_langgraph_workflow(workflow_module):
     assert "TelemetryAnomalySkill" in result["skills_trace"]
     assert "ZKContractSettlementSkill" in result["skills_trace"]
     assert result["zk_receipt"]["network"] == "Foundry-Anvil-Local (Mock)"
+
+
+def test_langgraph_rejects_allocation_after_one_policy_correction(
+    workflow_module, monkeypatch
+):
+    validation_calls = 0
+
+    def always_reject_policy(tool_name, arguments):
+        nonlocal validation_calls
+        if tool_name == "calculate_sovereign_quota_allocation":
+            return {
+                "governorate": arguments["governorate"],
+                "recommended_units": arguments["requested_units"],
+                "max_daily_quota": 1000.0,
+            }
+        if tool_name == "validate_sovereign_quota_compliance":
+            validation_calls += 1
+            return {
+                "is_compliant": False,
+                "status": "OVER_QUOTA",
+                "max_daily_quota": 1000.0,
+            }
+        raise AssertionError(f"Unexpected MCP tool: {tool_name}")
+
+    monkeypatch.setattr(workflow_module, "call_mcp_tool", always_reject_policy)
+    initial_state = {
+        "thread_id": "member-3-rejection-test",
+        "node_code": "KAS-SBEITLA-PLOT-04",
+        "darja_input": "Nheb naaref etat mta3 el ma fi Kasserine",
+        "moisture_pct": 58.0,
+        "temp_c": 27.0,
+        "flow_l_min": 120.0,
+    }
+
+    result = workflow_module.run_sovereign_agent_loop(initial_state)
+
+    assert validation_calls == 2
+    assert result["policy_correction_count"] == 1
+    assert result["policy_correction_applied"] is True
+    assert result["zk_receipt"] == {}
+    assert "Settlement rejected" in result["final_explanation"]
+    assert "PolicyGate::REJECT" in result["skills_trace"]
