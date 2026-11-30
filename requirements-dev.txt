@@ -1,0 +1,2 @@
+# Development and unit-test dependencies
+pytest>=8.0
