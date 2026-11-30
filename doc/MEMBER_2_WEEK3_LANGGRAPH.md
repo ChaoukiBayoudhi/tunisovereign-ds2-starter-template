@@ -1,10 +1,24 @@
-# Member 2 — Week 3: LangGraph Agent
+# Member 2 — Week 3: MCP Tools Integration with LangGraph
 
 ## Scope
 
-This contribution implements the five-node LangGraph workflow in
-`agent/langgraph_agent.py`, on the dedicated branch
-`feature/membre-2-week3-langgraph`.
+This contribution connects the two quota tools exposed by the FastMCP server
+to the LangGraph workflow using the MCP client protocol over local stdio.
+
+## MCP integration
+
+The agent no longer imports and calls the decorated Python tool functions
+directly. It uses `mcp_server/mcp_client.py`, which:
+
+1. Starts `mcp_server/tunisovereign_mcp.py` as a local MCP stdio server.
+2. Opens an MCP `ClientSession` and initializes the protocol.
+3. Calls the requested MCP tool by its registered name.
+4. Returns the structured tool result to the LangGraph node.
+5. Closes the session and server process.
+
+The workflow calls:
+- `calculate_sovereign_quota_allocation` from the allocation node.
+- `validate_sovereign_quota_compliance` from the policy gate.
 
 ## Graph flow
 
@@ -18,60 +32,37 @@ START
 2. telemetry_anomaly
   |
   v
-3. mcp_allocation
+3. mcp_allocation  <--------------------+
+  |                                     |
+  v                                     |
+4. policy_gate -- correction needed ----+
   |
-  v
-4. policy_gate ---- non-compliant (first attempt) ----+
-  |                                                   |
-  | compliant                                         v
-  v                                            3. mcp_allocation
-5. zk_settlement                                      |
-  |                                                   |
- END <------------------ policy_rejection <-----------+
+  +-- compliant --> 5. zk_settlement --> END
+  |
+  +-- still non-compliant --> policy_rejection --> END
 ```
 
-### Node responsibilities
+The graph has five main processing nodes and one terminal rejection node.
+The policy gate permits one correction/recalculation cycle.
 
-1. **Darja intake** — uses `DarjaDialectParserSkill` to extract the governorate,
-   intent and requested units from the Tunisian Darja request.
-2. **Telemetry anomaly** — uses `TelemetryAnomalySkill` to classify the sensor
-   measurements.
-3. **MCP allocation** — calls `calculate_sovereign_quota_allocation`.
-4. **Policy gate** — calls `validate_sovereign_quota_compliance`; if the result
-   is non-compliant, it lowers the requested amount to the policy maximum and
-   routes back to the allocation node once. A still-invalid result is rejected.
-5. **ZK settlement** — applies the settlement skill's quota guard and invokes
-   the Web3 client to create the commitment receipt.
+## Local execution
 
-## Important execution status
-
-- The workflow is now built with LangGraph `StateGraph`, compiled, and invoked
-  through `run_sovereign_agent_loop`.
-- The graph contains five main processing nodes and a terminal rejection node.
-- The Solidity contract source exists at
-  `contracts/TuniSovereignLedger.sol`.
-- The current Web3 client supports a deterministic offline receipt when Anvil
-  is not reachable. In that mode, its transaction hash is simulated: it is **not**
-  an on-chain transaction and does **not** prove that the Solidity contract was
-  deployed or called.
-- A real on-chain settlement still requires compiling the contract, starting
-  Anvil, deploying the contract, and wiring its deployed address, ABI and signer
-  into the Web3 client.
-
-## Local setup and run
-
-Install the dependencies from the repository's existing environment workflow,
-then run from the repository root:
+From the repository root, install the dependencies with the existing Pipenv
+environment and run:
 
 ```bash
 pipenv install
 pipenv run python agent/langgraph_agent.py
 ```
 
-The local Anvil integration is optional for the offline workflow. Do not report
-a simulated receipt as a real blockchain deployment.
+The MCP server is launched automatically by the client bridge for each tool
+call; a separate manual MCP server process is not required.
 
-## Validation status
+## Current limitations
 
-Tests have not been executed yet. Run the project tests only when the team is
-ready for the agreed test phase.
+- This contribution integrates the quota tools through the MCP protocol.
+- The current Web3 client still returns a simulated receipt when Anvil is
+  unavailable. A simulated receipt is not a real blockchain transaction.
+- Contract compilation, deployment, and an actual on-chain contract call
+  remain separate blockchain integration work.
+- Tests have not been run yet.
