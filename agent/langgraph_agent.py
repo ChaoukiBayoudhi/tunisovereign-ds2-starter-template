@@ -15,6 +15,7 @@ from agent.skills.tunisovereign_skills import (
     TelemetryAnomalySkill,
     ZKContractSettlementSkill,
 )
+from agent.llm_client import refine_intent_with_llm
 from contracts.web3_zk_client import anchor_commitment_on_anvil
 from mcp_server.mcp_client import call_mcp_tool
 
@@ -41,11 +42,20 @@ class SovereignAgentState(TypedDict, total=False):
 
 
 def parse_darja_request(state: SovereignAgentState) -> Dict[str, Any]:
-    """Node 1: convert the Darja request into a structured intent."""
+    """Node 1: convert the Darja request into a structured intent.
+
+    The rule-based skill always runs. If an LLM (Groq / Ollama) is configured
+    it refines the result; if it fails, the rule-based result is kept.
+    """
     skill = DarjaDialectParserSkill()
+    baseline = skill.execute(state["darja_input"])
+    intent = refine_intent_with_llm(state["darja_input"], baseline)
+    trace = [skill.skill_name]
+    if intent.get("parser"):
+        trace.append(f"LLM::{intent['parser']}")
     return {
-        "parsed_intent": skill.execute(state["darja_input"]),
-        "skills_trace": state.get("skills_trace", []) + [skill.skill_name],
+        "parsed_intent": intent,
+        "skills_trace": state.get("skills_trace", []) + trace,
     }
 
 

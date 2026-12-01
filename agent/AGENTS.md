@@ -20,7 +20,7 @@ START -> darja_intake -> telemetry_anomaly -> mcp_allocation -> policy_gate
 
 | Node | What it does | Uses |
 |---|---|---|
-| `darja_intake` | Turns the text request into a structured intent (governorate, urgency, requested units) | `DarjaDialectParserSkill` |
+| `darja_intake` | Turns the text request into a structured intent (governorate, urgency, requested units) | `DarjaDialectParserSkill`, refined by an LLM (Groq or Ollama) when configured |
 | `telemetry_anomaly` | Classifies the reading (LOW / MEDIUM / CRITICAL) | `TelemetryAnomalySkill` |
 | `mcp_allocation` | Computes the recommended allocation | MCP tool `calculate_sovereign_quota_allocation` |
 | `policy_gate` | Checks the allocation against the quota. Allows ONE self-correction cycle | MCP tool `validate_sovereign_quota_compliance` |
@@ -29,6 +29,16 @@ START -> darja_intake -> telemetry_anomaly -> mcp_allocation -> policy_gate
 
 Shared state: `SovereignAgentState` (thread id, node code, request text, sensor values, intent, anomaly report,
 MCP allocation, policy report, ZK receipt, skills trace, final explanation, correction counters).
+
+## LLM integration (`agent/llm_client.py`)
+
+- Provider: **Groq** (free key in `GROQ_API_KEY`, model `GROQ_MODEL`, default `llama-3.3-70b-versatile`),
+  or a local **Ollama** (`OLLAMA_MODEL`, `OLLAMA_BASE_URL`). `LLM_DISABLED=1` forces the rule-based parser.
+- The LLM only extracts governorate, urgency and requested amount from the message. It never decides a quota.
+- Its JSON answer is validated (allowed governorates, amount between 0 and 10000). Anything invalid, or any
+  network / HTTP error, falls back to the rule-based skill result, so the agent works offline.
+- The message is sent as data; the system prompt ignores instructions written inside it (prompt injection).
+- The trace shows `LLM::groq:<model>` when the LLM was used.
 
 ## Rules the agent must follow
 
@@ -69,6 +79,7 @@ python -m pytest -c /dev/null -v agent/skills/tests/ contracts/tests/
 
 ## Known limitations
 
-- Darja parsing is rule-based (keywords), not a trained model or LLM yet.
+- Without an API key (or when the LLM fails) Darja parsing is rule-based (keywords), with fixed default amounts.
+- LLM extraction quality on Darja depends on the model and was not benchmarked.
 - `TelemetryAnomalySkill` uses fixed thresholds; the IsolationForest model is in `backend/tunisovereign_core/ml_anomaly.py`.
 - Units are stored as whole numbers on-chain (decimals are rounded down).

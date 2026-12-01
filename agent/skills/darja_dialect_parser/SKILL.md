@@ -29,5 +29,10 @@ At the start of a run, to understand a farmer message such as
 - Supported governorates: Kasserine, Sidi Bouzid, Gafsa, Kairouan, Tozeur, Sfax, Beja.
 - `TypeError` if the text is not a string; `ValueError` if `default_gov` is empty.
 
+## LLM refinement
+`agent/llm_client.py::refine_intent_with_llm` improves this result with Groq (or Ollama) when a key is configured:
+it can read the governorate, the urgency and an explicit amount from free text. The answer is validated and
+bounded; on any failure the rule-based result above is used unchanged. The output then also has `parser: "groq:<model>"`.
+
 ## Limitations
-Rule-based baseline, not a trained NLP model. The requested units are fixed values, not extracted from the text.
+Rule-based baseline, not a trained NLP model: without the LLM the requested units are fixed values (3200 / 1800), not extracted from the text.
