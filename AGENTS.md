@@ -26,3 +26,20 @@ Propriétaire : membre 3. Ce fichier décrit le flux commun et renvoie vers les 
 
 - Tests : `python -m pytest -v`
 - Démo des trois cas : `python -m agent.demo`
+## Interface pour Django et le dashboard
+
+```python
+from agent.service import start_case, get_case, resume_case
+
+start_case(assessment)                  # lance le parcours ; s'arrête en attente du mentor
+get_case("SUB-001")                     # état courant (pour le dashboard)
+resume_case("SUB-001", {"review_id": "REV-001", "skill": "sql", "decision": "approved"})
+```
+
+- Le dossier est identifié par `submission_id` (le `thread_id` est `case-<submission_id>`).
+- `assessment` contient : submission_id, assessment_id, job_id, tests_passed, tests_total, ast_findings, high_severity_count, skills_with_evidence.
+- `decision` vaut `approved` ou `rejected`.
+- Retour : status (`waiting_review`, `issue` ou `request_more_evidence`), credential_id, oral_question, explanation_darja, gap_report, trace.
+- Erreurs : `ValueError` (données invalides), `CaseNotFoundError`, `CaseStateError`.
+- Prérequis : `DATABASE_URL` définie, et la racine du dépôt dans le `PYTHONPATH`.
+- Appeler depuis du code **synchrone** (vue Django classique) : l'appel MCP utilise `asyncio.run`, qui échoue dans une vue asynchrone.
