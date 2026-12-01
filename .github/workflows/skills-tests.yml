@@ -4,9 +4,10 @@ on:
   push:
     branches:
       - "feature/membre-3-skills"
+      - "feature/week2-3-p4-langgraph"
   pull_request:
     paths:
-      - "agent/skills/**"
+      - "agent/**"
       - ".github/workflows/skills-tests.yml"
       - "requirements-dev.txt"
 
