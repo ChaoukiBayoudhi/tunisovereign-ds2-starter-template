@@ -10,7 +10,7 @@ REQUIRED_ASSESSMENT_FIELDS = (
     "ast_findings", "high_severity_count", "skills_with_evidence",
 )
 REQUIRED_REVIEW_FIELDS = ("review_id", "skill", "decision")
-VALID_DECISIONS = ("approved", "rejected")
+DECISION_ALIASES = {"approved": "approved", "validated": "approved", "rejected": "rejected"}
 
 
 class CaseNotFoundError(Exception):
@@ -29,14 +29,22 @@ def _config(submission_id: str) -> dict:
     return {"configurable": {"thread_id": thread_id_for(submission_id)}}
 
 
-def _validate_review(review) -> None:
+def normalize_review(review) -> dict:
+    """Accepte le format de M1 (APPROVED/REJECTED) et le ramène au format interne."""
     if not isinstance(review, dict):
         raise ValueError("La revue doit être un dictionnaire.")
     missing = [k for k in REQUIRED_REVIEW_FIELDS if not review.get(k)]
     if missing:
         raise ValueError(f"Champs manquants dans la revue : {missing}")
-    if review["decision"] not in VALID_DECISIONS:
-        raise ValueError(f"decision doit valoir {VALID_DECISIONS}")
+    decision = DECISION_ALIASES.get(str(review["decision"]).strip().lower())
+    if decision is None:
+        raise ValueError(f"decision inconnue : {review['decision']!r} (attendu APPROVED ou REJECTED)")
+    return {
+        **review,
+        "review_id": str(review["review_id"]),
+        "skill": str(review["skill"]).strip().lower(),
+        "decision": decision,
+    }
 
 
 def _summary(graph, config) -> dict:
@@ -85,7 +93,7 @@ def get_case(submission_id: str) -> dict:
 
 def resume_case(submission_id: str, review: dict) -> dict:
     """Reprend un dossier en pause avec la revue du mentor."""
-    _validate_review(review)
+    review = normalize_review(review)
     config = _config(submission_id)
     with postgres_checkpointer() as saver:
         graph = build_graph(saver)

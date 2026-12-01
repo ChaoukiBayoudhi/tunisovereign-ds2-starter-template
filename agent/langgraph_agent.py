@@ -4,6 +4,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 from agent.llm import LLMClient, explain_gap_darja, generate_oral_question
 from agent.fixtures import HOLDER_DID, JOB
+from agent.issuer import get_issuer
 from agent.skills.track6_skills import (
     JobMarketSkillGapAnalyzerSkill, PythonASTArchitectureAuditorSkill,
     W3CVerifiableCredentialMinterSkill,
@@ -13,14 +14,14 @@ from agent.context import context_line
 
 auditor = PythonASTArchitectureAuditorSkill()
 gap_analyzer = JobMarketSkillGapAnalyzerSkill()
-minter = W3CVerifiableCredentialMinterSkill()
+minter = W3CVerifiableCredentialMinterSkill(issuer=get_issuer())
 llm = LLMClient()
 def initial_state(assessment: dict) -> AgentState:
     """Entrée du graphe : le résultat d'évaluation (M2) + l'offre + le titulaire."""
     return {
         **assessment,
         "required_skills": JOB["required_skills"],
-        "holder_did": HOLDER_DID,
+        "holder_did": assessment.get("holder_did") or HOLDER_DID,
         "review": None,
         "credential_id": None,
         "trace": [],

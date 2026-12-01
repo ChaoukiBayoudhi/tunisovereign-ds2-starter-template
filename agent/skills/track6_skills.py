@@ -86,6 +86,7 @@ class W3CVerifiableCredentialMinterSkill:
         payload = {
             "submission_id": submission_id,
             "review_id": review.get("review_id"),
+            "decision": review.get("decision"),
             "skill": skill,
             "holder_did": holder_did,
         }
