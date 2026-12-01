@@ -185,8 +185,12 @@ def reject_non_compliant_allocation(state: SovereignAgentState) -> Dict[str, Any
     }
 
 
-def build_sovereign_agent():
-    """Build and compile the five-node cyclic LangGraph state machine."""
+def build_sovereign_agent(checkpointer=None):
+    """Build and compile the five-node cyclic LangGraph state machine.
+
+    When a checkpointer is given (MemorySaver or PostgresSaver), LangGraph saves
+    the state after every node, so each run can be inspected and resumed.
+    """
     graph = StateGraph(SovereignAgentState)
     graph.add_node("darja_intake", parse_darja_request)
     graph.add_node("telemetry_anomaly", detect_telemetry_anomaly)
@@ -210,7 +214,7 @@ def build_sovereign_agent():
     )
     graph.add_edge("zk_settlement", END)
     graph.add_edge("policy_rejection", END)
-    return graph.compile()
+    return graph.compile(checkpointer=checkpointer)
 
 
 # Compile once and reuse the graph for every invocation.
@@ -219,14 +223,44 @@ sovereign_agent = build_sovereign_agent()
 
 def run_sovereign_agent_loop(
     initial_state: SovereignAgentState,
+    checkpointer=None,
 ) -> SovereignAgentState:
-    """Run the compiled LangGraph workflow with a fresh trace and correction count."""
+    """Run the LangGraph workflow with a fresh trace and correction count.
+
+    Without a checkpointer (default, used by the unit tests) nothing is saved.
+    With a checkpointer, the state is saved under the run's thread_id.
+    """
     state = dict(initial_state)
     state["skills_trace"] = []
     state["policy_correction_count"] = 0
     state["policy_correction_applied"] = False
     state["policy_recalculation_pending"] = False
-    return sovereign_agent.invoke(state)
+    if checkpointer is None:
+        return sovereign_agent.invoke(state)
+    agent = build_sovereign_agent(checkpointer)
+    config = {"configurable": {"thread_id": state["thread_id"]}}
+    return agent.invoke(state, config=config)
+
+
+def get_postgres_uri() -> str:
+    """Build the PostgreSQL connection string from the .env variables."""
+    user = os.getenv("POSTGRES_USER", "postgres")
+    password = os.getenv("POSTGRES_PASSWORD", "postgres")
+    host = os.getenv("POSTGRES_HOST", "localhost")
+    port = os.getenv("POSTGRES_PORT", "5433")
+    database = os.getenv("POSTGRES_DB", "tunisovereign_db")
+    return f"postgresql://{user}:{password}@{host}:{port}/{database}"
+
+
+def run_sovereign_agent_loop_postgres(
+    initial_state: SovereignAgentState,
+) -> SovereignAgentState:
+    """Run the workflow and persist every step in PostgreSQL."""
+    from langgraph.checkpoint.postgres import PostgresSaver
+
+    with PostgresSaver.from_conn_string(get_postgres_uri()) as saver:
+        saver.setup()  # creates the checkpoint tables the first time
+        return run_sovereign_agent_loop(initial_state, checkpointer=saver)
 
 
 if __name__ == "__main__":
@@ -241,6 +275,10 @@ if __name__ == "__main__":
         "temp_c": 37.2,
         "flow_l_min": 182.0,
     }
-    result = run_sovereign_agent_loop(sample_state)
+    if os.getenv("CHECKPOINT_BACKEND", "").lower() == "postgres":
+        result = run_sovereign_agent_loop_postgres(sample_state)
+        print("State saved in PostgreSQL under thread:", sample_state["thread_id"])
+    else:
+        result = run_sovereign_agent_loop(sample_state)
     print(result["final_explanation"])
     print("Trace:", " -> ".join(result["skills_trace"]))
